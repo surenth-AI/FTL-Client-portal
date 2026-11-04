@@ -14,6 +14,7 @@ import uuid
 import pyodbc
 import os
 from dotenv import load_dotenv
+from app.services.erp_client import erp_base_url, erp_api_key
 
 load_dotenv()
 
@@ -384,10 +385,10 @@ def api_sync():
             try:
                 import requests as _req
                 import datetime as _dt
-                erp_callback_url = 'http://realnexus.comit.cloud:5000/api/Registrations/activate'
+                erp_callback_url = f'{erp_base_url()}/api/Registrations/activate'
                 _req.post(
                     erp_callback_url,
-                    headers={'accept': '*/*', 'x-api-key': '1', 'Content-Type': 'application/json'},
+                    headers={'accept': '*/*', 'x-api-key': erp_api_key(), 'Content-Type': 'application/json'},
                     json={
                         'registrationId': user.registration_id,
                         'email': user.email,

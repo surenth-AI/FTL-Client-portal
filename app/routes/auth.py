@@ -11,6 +11,7 @@ from wtforms import StringField, PasswordField, SubmitField, BooleanField
 from wtforms.validators import DataRequired, Email, EqualTo, ValidationError
 from app.utils import validate_password_strength
 from wtforms import SelectField
+from app.services.erp_client import erp_base_url, erp_api_key
 
 auth = Blueprint('auth', __name__)
 
@@ -166,8 +167,8 @@ def register_user():
             from app.utils import bg_executor
             bg_executor.submit(
                 requests.post,
-                'http://realnexus.comit.cloud:5000/api/Registrations',
-                headers={'accept': '*/*', 'x-api-key': '1', 'Content-Type': 'application/json'},
+                f'{erp_base_url()}/api/Registrations',
+                headers={'accept': '*/*', 'x-api-key': erp_api_key(), 'Content-Type': 'application/json'},
                 json=rn_data,
                 timeout=10
             )
@@ -308,8 +309,8 @@ def login():
             from app.utils import bg_executor, run_in_app_context
             bg_executor.submit(
                 requests.post,
-                'http://realnexus.comit.cloud:5000/api/Registrations',
-                headers={'accept': '*/*', 'x-api-key': '1', 'Content-Type': 'application/json'},
+                f'{erp_base_url()}/api/Registrations',
+                headers={'accept': '*/*', 'x-api-key': erp_api_key(), 'Content-Type': 'application/json'},
                 json=rn_data,
                 timeout=10
             )

@@ -1,6 +1,6 @@
 from flask import Blueprint, render_template, redirect, url_for, flash, request, session, current_app, jsonify, send_file, abort
 from flask_login import login_required, current_user
-from app.models.models import Rate, Booking, TrackingEvent, CargoItem, BookingAttachment, ShippingInstruction
+from app.models.models import Rate, Booking, TrackingEvent, CargoItem, BookingAttachment, ShippingInstruction, UserAccountMapping, UserBranchMapping
 from app.services.rate_engine import RateEngine
 from app import db
 from datetime import datetime
@@ -11,6 +11,7 @@ import json
 import requests
 import re
 import time
+from app.services.erp_client import erp_base_url, erp_api_key
 
 customer = Blueprint('customer', __name__)
 
@@ -204,7 +205,7 @@ def post_booking_to_api(booking_id):
         }]
         
         headers = {'Content-Type': 'application/json'}
-        response = requests.post('http://realnexus.comit.cloud:5000/api/Bookings', json=payload, headers=headers, timeout=10)
+        response = requests.post(f'{erp_base_url()}/api/Bookings', json=payload, headers=headers, timeout=10)
         
         if response.status_code == 200:
             booking.api_booking_ref = "SUCCESS"
@@ -275,64 +276,78 @@ def terms_conditions():
     resp.headers['Cache-Control'] = 'private, max-age=600'
     return resp
 
-_DASHBOARD_STATS_CACHE = {
-    'expires_at': 0,
-    'data': None
-}
+_DASHBOARD_STATS_CACHE = {}  # account_id: (expires_at, data)
 
-def _resolve_customer_account_id(default=4128):
-    req_acc = request.args.get('accountId') or request.args.get('account_id')
-    if req_acc:
-        try:
-            return int(req_acc)
-        except Exception:
-            pass
-    if hasattr(current_user, 'accounts') and current_user.accounts:
-        for a in current_user.accounts:
-            try:
-                acc_val = int(a.account_id)
-                if acc_val in [4128, 4300]:
-                    return acc_val
-            except Exception:
-                pass
-        try:
-            return int(current_user.accounts[0].account_id)
-        except Exception:
-            pass
-    return default
+def _get_user_account_id():
+    """Return the ERP account ID mapped to the logged-in user in the DB.
 
-def _get_candidate_account_ids(primary_default=4128):
-    candidates = []
-    req_acc = request.args.get('accountId') or request.args.get('account_id')
-    if req_acc:
-        try: candidates.append(int(req_acc))
-        except Exception: pass
-    if hasattr(current_user, 'accounts') and current_user.accounts:
-        for a in current_user.accounts:
-            try:
-                val = int(a.account_id)
-                if val not in candidates:
-                    candidates.append(val)
-            except Exception:
-                pass
-    for default_acc in [primary_default, 4128, 4300, 4294]:
-        if default_acc not in candidates:
-            candidates.append(default_acc)
-    return candidates
+    Uses the first mapping (lowest id) when a user has several. Returns None
+    when the user has no valid mapping. Never trusts request parameters and
+    never falls back to a default account.
+    """
+    if not getattr(current_user, 'is_authenticated', False):
+        return None
+    mapping = (UserAccountMapping.query
+               .filter_by(user_id=current_user.id)
+               .order_by(UserAccountMapping.id.asc())
+               .first())
+    if not mapping or mapping.account_id is None:
+        return None
+    try:
+        return int(str(mapping.account_id).strip())
+    except (TypeError, ValueError):
+        current_app.logger.warning(f"Invalid account_id '{mapping.account_id}' mapped to user {current_user.id}")
+        return None
+
+
+_NO_ACCOUNT_MSG = 'No ERP account is mapped to your user. Please contact an administrator.'
+
+
+def _get_user_branch_id():
+    """Return the ERP branch ID mapped to the logged-in user in the DB.
+
+    Uses the first mapping (lowest id) when a user has several. Returns None
+    when the user has no valid mapping. Never trusts request parameters and
+    never falls back to another branch.
+    """
+    if not getattr(current_user, 'is_authenticated', False):
+        return None
+    mapping = (UserBranchMapping.query
+               .filter_by(user_id=current_user.id)
+               .order_by(UserBranchMapping.id.asc())
+               .first())
+    if not mapping or mapping.branch_id is None:
+        return None
+    try:
+        return int(str(mapping.branch_id).strip())
+    except (TypeError, ValueError):
+        current_app.logger.warning(f"Invalid branch_id '{mapping.branch_id}' mapped to user {current_user.id}")
+        return None
+
+
+_NO_BRANCH_MSG = 'No branch ID is mapped with your user account. Please contact an administrator.'
+
+
+class _NoBranchMappedError(Exception):
+    pass
 
 @customer.route('/api/dashboard-stats')
 @login_required
 def api_dashboard_stats():
-    now = time.time()
-    if _DASHBOARD_STATS_CACHE['data'] is not None and now < _DASHBOARD_STATS_CACHE['expires_at']:
-        return jsonify(_DASHBOARD_STATS_CACHE['data'])
+    account_id = _get_user_account_id()
+    if account_id is None:
+        return jsonify({'status': 'error', 'message': _NO_ACCOUNT_MSG}), 403
 
-    account_id = _resolve_customer_account_id(4128)
-    headers = {'accept': 'application/json', 'x-api-key': '1'}
+    now = time.time()
+    cached = _DASHBOARD_STATS_CACHE.get(account_id)
+    if cached and now < cached[0]:
+        return jsonify(cached[1])
+
+    headers ={'accept': 'application/json', 'x-api-key': erp_api_key()}
     items = []
     
     try:
-        url = "http://realnexus.comit.cloud:5000/api/Bookings"
+        url = f"{erp_base_url()}/api/Bookings"
         resp = requests.get(url, params={"accountId": account_id, "pageSize": 100}, headers=headers, timeout=5)
         if resp.status_code == 200:
             raw_bookings = resp.json().get('bookings', [])
@@ -369,8 +384,7 @@ def api_dashboard_stats():
         'si_needed': None,
         'recent_shipments': recent_shipments
     }
-    _DASHBOARD_STATS_CACHE['data'] = result
-    _DASHBOARD_STATS_CACHE['expires_at'] = now + 30
+    _DASHBOARD_STATS_CACHE[account_id] = (now + 30, result)
     return jsonify(result)
 
 
@@ -391,16 +405,15 @@ def api_my_quotes():
     page = request.args.get('page', 1, type=int)
     per_page = request.args.get('per_page', 10, type=int)
     
-    customer_id = 1
-    if current_user.accounts:
-        try: customer_id = int(current_user.accounts[0].account_id)
-        except: pass
-        
+    customer_id = _get_user_account_id()
+    if customer_id is None:
+        return jsonify({'status': 'error', 'message': _NO_ACCOUNT_MSG}), 403
+
     global _GLOBAL_BRANCHES_CACHE
     if not globals().get('_GLOBAL_BRANCHES_CACHE'):
         globals()['_GLOBAL_BRANCHES_CACHE'] = {}
         try:
-            b_resp = requests.get("http://realnexus.comit.cloud:5000/api/Branches/Branches", headers={'x-api-key': '1'}, timeout=2)
+            b_resp = requests.get(f"{erp_base_url()}/api/Branches/Branches", headers={'x-api-key': erp_api_key()}, timeout=2)
             if b_resp.status_code == 200:
                 for b in b_resp.json():
                     globals()['_GLOBAL_BRANCHES_CACHE'][str(b.get('branchID') or b.get('branchId', ''))] = b.get('name', '')
@@ -414,7 +427,7 @@ def api_my_quotes():
     
     # Try calling Atlas api/Quotations
     try:
-        url = "http://realnexus.comit.cloud:5000/api/Quotations"
+        url = f"{erp_base_url()}/api/Quotations"
         params = {
             "accountId": customer_id,
             "page": page,
@@ -427,7 +440,7 @@ def api_my_quotes():
         if request.args.get('trafficType'):
             params['trafficType'] = request.args.get('trafficType')
             
-        headers = {'accept': 'application/json', 'x-api-key': '1'}
+        headers = {'accept': 'application/json', 'x-api-key': erp_api_key()}
         resp = requests.get(url, params=params, headers=headers, timeout=4)
         
         if resp.status_code == 200:
@@ -464,7 +477,7 @@ def api_my_quotes():
                 if ref_cand in quote_cache:
                     return ref_cand, quote_cache[ref_cand]
                 try:
-                    r_det = requests.get(f"http://realnexus.comit.cloud:5000/api/Quotations/{ref_cand}?accountId={customer_id}", headers=headers, timeout=1.5)
+                    r_det = requests.get(f"{erp_base_url()}/api/Quotations/{ref_cand}?accountId={customer_id}", headers=headers, timeout=1.5)
                     if r_det.status_code == 200:
                         det = r_det.json().get('quotation', {})
                         if det:
@@ -920,14 +933,12 @@ def save_quote():
                 header = q_item.get('header', q_item)
                 uuid_val = header.get('uuid') or cached_data.get('uuid')
                 
-                branch_id = 1
-                customer_id = 1
-                if current_user.branches:
-                    try: branch_id = int(current_user.branches[0].branch_id)
-                    except: pass
-                if current_user.accounts:
-                    try: customer_id = int(current_user.accounts[0].account_id)
-                    except: pass
+                branch_id = _get_user_branch_id()
+                if branch_id is None:
+                    raise ValueError(_NO_BRANCH_MSG)
+                customer_id = _get_user_account_id()
+                if customer_id is None:
+                    raise ValueError(_NO_ACCOUNT_MSG)
 
                 q_payload = {
                     "uuid": uuid_val,
@@ -940,8 +951,8 @@ def save_quote():
                 print(json.dumps(q_payload, indent=2))
                 print("="*50 + "\n")
 
-                headers = {'accept': 'application/json', 'x-api-key': '1', 'Content-Type': 'application/json'}
-                save_resp = requests.post('http://realnexus.comit.cloud:5000/api/Quotations', json=q_payload, headers=headers, timeout=10)
+                headers = {'accept': 'application/json', 'x-api-key': erp_api_key(), 'Content-Type': 'application/json'}
+                save_resp = requests.post(f'{erp_base_url()}/api/Quotations', json=q_payload, headers=headers, timeout=10)
                 
                 print("\n" + "="*50)
                 print("SAVE RESPONSE:", save_resp.status_code)
@@ -1066,11 +1077,8 @@ def api_quote_breakdown(quote_id):
 
     if not breakdown and quote_number:
         import requests
-        headers = {'accept': 'application/json', 'x-api-key': '1'}
-        customer_id = None
-        if current_user.accounts:
-            try: customer_id = int(current_user.accounts[0].account_id)
-            except: pass
+        headers = {'accept': 'application/json', 'x-api-key': erp_api_key()}
+        customer_id = _get_user_account_id()
         params = {'accountId': customer_id} if customer_id else {}
         
         candidates = [quote_number]
@@ -1079,7 +1087,7 @@ def api_quote_breakdown(quote_id):
             
         for cand in candidates:
             try:
-                resp = requests.get(f"http://realnexus.comit.cloud:5000/api/Quotations/{cand}", params=params, headers=headers, timeout=5)
+                resp = requests.get(f"{erp_base_url()}/api/Quotations/{cand}", params=params, headers=headers, timeout=5)
                 if resp.status_code == 200:
                     resp_json = resp.json()
                     data = resp_json.get('quotation', resp_json)
@@ -1136,13 +1144,12 @@ def api_quote_breakdown(quote_id):
 @login_required
 def api_quote_details(quote_id):
     ref = str(quote_id).strip()
-    customer_id = 1
-    if current_user.accounts:
-        try: customer_id = int(current_user.accounts[0].account_id)
-        except: pass
+    customer_id = _get_user_account_id()
+    if customer_id is None:
+        return jsonify({'status': 'error', 'message': _NO_ACCOUNT_MSG}), 403
 
     import requests
-    headers = {'accept': 'application/json', 'x-api-key': '1'}
+    headers = {'accept': 'application/json', 'x-api-key': erp_api_key()}
     params = {'accountId': customer_id} if customer_id else {}
     
     candidates = [ref]
@@ -1152,7 +1159,7 @@ def api_quote_details(quote_id):
     api_quote = None
     for cand in candidates:
         try:
-            resp = requests.get(f"http://realnexus.comit.cloud:5000/api/Quotations/{cand}", params=params, headers=headers, timeout=5)
+            resp = requests.get(f"{erp_base_url()}/api/Quotations/{cand}", params=params, headers=headers, timeout=5)
             if resp.status_code == 200:
                 api_quote = resp.json().get('quotation', resp.json())
                 break
@@ -1438,17 +1445,8 @@ def download_pdf(quote_id=None):
     quote_number = quote.api_booking_ref or ref
     if quote_number:
         import requests
-        headers = {'accept': 'application/json', 'x-api-key': '1'}
-        customer_id = None
-        if current_user.accounts:
-            try: customer_id = int(current_user.accounts[0].account_id)
-            except: pass
-        if not customer_id and hasattr(quote, 'account_id') and quote.account_id:
-            try: customer_id = int(quote.account_id)
-            except: pass
-        if not customer_id and hasattr(quote, 'customer_id') and quote.customer_id:
-            try: customer_id = int(quote.customer_id)
-            except: pass
+        headers = {'accept': 'application/json', 'x-api-key': erp_api_key()}
+        customer_id = _get_user_account_id()
         params = {'accountId': customer_id} if customer_id else {}
         
         candidates = [quote_number]
@@ -1457,7 +1455,7 @@ def download_pdf(quote_id=None):
             
         for cand in candidates:
             try:
-                resp = requests.get(f"http://realnexus.comit.cloud:5000/api/Quotations/{cand}", params=params, headers=headers, timeout=10)
+                resp = requests.get(f"{erp_base_url()}/api/Quotations/{cand}", params=params, headers=headers, timeout=10)
                 if resp.status_code == 200:
                     resp_json = resp.json()
                     data = resp_json.get('quotation', resp_json)
@@ -1837,22 +1835,21 @@ def rates():
         goods_types = [g.strip().upper() for g in request.form.getlist('goods_type[]')]
         
         # Extract IDs from User Profile mappings
-        if not current_user.branches:
-            flash('No branch ID is mapped with your user account. Please contact an administrator.', 'danger')
+        branch_id = _get_user_branch_id()
+        if branch_id is None:
+            flash(_NO_BRANCH_MSG, 'danger')
             return redirect(url_for('customer.rates'))
 
-        try:
-            branch_id = int(current_user.branches[0].branch_id)
-        except Exception:
-            flash('Invalid branch ID mapped with your user account. Please contact an administrator.', 'danger')
+        customer_id = _get_user_account_id()
+        if customer_id is None:
+            flash(_NO_ACCOUNT_MSG, 'danger')
             return redirect(url_for('customer.rates'))
 
-        customer_id = 1
-        account_contact_id = current_user.erp_contact_id or current_user.id
-        if current_user.accounts:
-            try: customer_id = int(current_user.accounts[0].account_id)
-            except: pass
-            
+        account_contact_id = current_user.erp_contact_id
+        if not account_contact_id:
+            flash('No ERP contact ID is mapped with your user account. Please contact an administrator.', 'danger')
+            return redirect(url_for('customer.rates'))
+
         # Build API Payload
         traffic_type = request.form.get("traffic_type") or "EX"
         
@@ -2012,8 +2009,8 @@ def rates():
 
 
         try:
-            headers = {'accept': 'application/json', 'x-api-key': '1', 'Content-Type': 'application/json'}
-            api_resp = requests.post('http://realnexus.comit.cloud:5000/api/Quotations/request', json=payload, headers=headers, timeout=10)
+            headers = {'accept': 'application/json', 'x-api-key': erp_api_key(), 'Content-Type': 'application/json'}
+            api_resp = requests.post(f'{erp_base_url()}/api/Quotations/request', json=payload, headers=headers, timeout=10)
             
             print("\\n" + "="*50)
             print("REQUEST PAYLOAD:")
@@ -2190,11 +2187,8 @@ def rates():
 
         if not query_data:
             quote_number = str(quote_id).strip()
-            headers = {'accept': 'application/json', 'x-api-key': '1'}
-            customer_id = None
-            if hasattr(current_user, 'accounts') and current_user.accounts:
-                try: customer_id = int(current_user.accounts[0].account_id)
-                except: pass
+            headers = {'accept': 'application/json', 'x-api-key': erp_api_key()}
+            customer_id = _get_user_account_id()
             params = {'accountId': customer_id} if customer_id else {}
             
             candidates = [quote_number]
@@ -2205,7 +2199,7 @@ def rates():
             commodities = []
             for cand in candidates:
                 try:
-                    resp = requests.get(f"http://realnexus.comit.cloud:5000/api/Quotations/{cand}", params=params, headers=headers, timeout=5)
+                    resp = requests.get(f"{erp_base_url()}/api/Quotations/{cand}", params=params, headers=headers, timeout=5)
                     if resp.status_code == 200:
                         resp_json = resp.json()
                         data = resp_json.get('quotation', resp_json)
@@ -2437,14 +2431,14 @@ def api_lookups():
 @login_required
 def api_get_ports(direction, country_code=None):
     import requests
-    headers = {'accept': '*/*', 'x-api-key': '1'}
+    headers = {'accept': '*/*', 'x-api-key': erp_api_key()}
     endpoint = 'OriginPorts' if direction.lower() == 'origin' else 'DestinationPorts'
     
     # If no country_code or 'all', fetch all ports
     if not country_code or country_code.lower() == 'all':
-        url = f"http://realnexus.comit.cloud:5000/api/Ports/{endpoint}"
+        url = f"{erp_base_url()}/api/Ports/{endpoint}"
     else:
-        url = f"http://realnexus.comit.cloud:5000/api/Ports/{endpoint}/{country_code}"
+        url = f"{erp_base_url()}/api/Ports/{endpoint}/{country_code}"
         
     try:
         resp = requests.get(url, headers=headers, timeout=5)
@@ -2479,8 +2473,8 @@ def _get_cached_transport_lanes():
     if _TRANSPORT_LANES_CACHE['lanes'] and (now - _TRANSPORT_LANES_CACHE['timestamp'] < 3600):
         return _TRANSPORT_LANES_CACHE['lanes']
     
-    headers = {'accept': '*/*', 'x-api-key': '1'}
-    tl_url = 'http://realnexus.comit.cloud:5000/api/Ports/TransportLanes'
+    headers = {'accept': '*/*', 'x-api-key': erp_api_key()}
+    tl_url = f'{erp_base_url()}/api/Ports/TransportLanes'
     try:
         resp = requests.get(tl_url, headers=headers, timeout=6)
         if resp.status_code == 200:
@@ -2521,14 +2515,10 @@ def api_detect_traffic_type():
             'message': 'Both origin and destination codes are required.'
         }), 400
         
-    branch_id = None
-    if request.args.get('branchId'):
-        try: branch_id = int(request.args.get('branchId'))
-        except: pass
-    if not branch_id and current_user.branches:
-        try: branch_id = int(current_user.branches[0].branch_id)
-        except: pass
-        
+    branch_id = _get_user_branch_id()
+    if branch_id is None:
+        return jsonify({'success': False, 'message': _NO_BRANCH_MSG}), 403
+
     lanes = _get_cached_transport_lanes()
     
     # Priority 1: Match within user's branch
@@ -2594,17 +2584,11 @@ def api_get_schedules():
     pod = request.args.get('portOfDischarge')
     product = request.args.get('product', 'lcl')
     closing_date = request.args.get('closingDate')
-    branch_id = request.args.get('branchID')
-    
-    if not branch_id and current_user.branches:
-        try: branch_id = int(current_user.branches[0].branch_id)
-        except: pass
-    if not branch_id:
-        from app.models.models import Branch
-        _fb = Branch.query.first()
-        branch_id = int(_fb.id) if _fb else 23
-        
-    url = f"http://realnexus.comit.cloud:5000/api/Schedules"
+    branch_id = _get_user_branch_id()
+    if branch_id is None:
+        return jsonify({'success': False, 'message': _NO_BRANCH_MSG}), 403
+
+    url = f"{erp_base_url()}/api/Schedules"
     params = {
         'portOfLoading': pol,
         'portOfDischarge': pod,
@@ -2614,7 +2598,7 @@ def api_get_schedules():
     if closing_date:
         params['closingDate'] = closing_date
         
-    headers = {'accept': 'application/json', 'x-api-key': '1'}
+    headers = {'accept': 'application/json', 'x-api-key': erp_api_key()}
     try:
         resp = requests.get(url, params=params, headers=headers, timeout=5)
         if resp.status_code == 200 and isinstance(resp.json(), list) and len(resp.json()) > 0:
@@ -2632,16 +2616,6 @@ def api_get_schedules():
             resp_broad = requests.get(url, params=params_broad, headers=headers, timeout=5)
             if resp_broad.status_code == 200 and isinstance(resp_broad.json(), list) and len(resp_broad.json()) > 0:
                 return jsonify(resp_broad.json())
-
-        # Fallback 2: General query without date or branch filter
-        params_fb = {
-            'portOfLoading': pol,
-            'portOfDischarge': pod,
-            'product': product
-        }
-        resp_fb = requests.get(url, params=params_fb, headers=headers, timeout=5)
-        if resp_fb.status_code == 200 and isinstance(resp_fb.json(), list):
-            return jsonify(resp_fb.json())
 
         return jsonify([])
     except Exception as e:
@@ -2720,16 +2694,15 @@ def new_booking():
     destinations = []
     try:
         import requests
-        headers = {'accept': '*/*', 'x-api-key': '1'}
+        headers = {'accept': '*/*', 'x-api-key': erp_api_key()}
         
-        branch_id = 1
-        if current_user.branches:
-            try: branch_id = int(current_user.branches[0].branch_id)
-            except: pass
-            
+        branch_id = _get_user_branch_id()
+        if branch_id is None:
+            raise _NoBranchMappedError(_NO_BRANCH_MSG)
+
         traffic_type = "EX"
         
-        tl_url = f'http://realnexus.comit.cloud:5000/api/Ports/TransportLanes?branchId={branch_id}&trafficType={traffic_type}'
+        tl_url = f'{erp_base_url()}/api/Ports/TransportLanes?branchId={branch_id}&trafficType={traffic_type}'
         tl_resp = requests.get(tl_url, headers=headers, timeout=5)
         if tl_resp.status_code == 200:
             lanes = tl_resp.json()
@@ -2747,17 +2720,19 @@ def new_booking():
             destinations = list(set(destinations))
             
             if not origins:
-                op_resp = requests.get('http://realnexus.comit.cloud:5000/api/Ports/OriginPorts', headers=headers, timeout=5)
+                op_resp = requests.get(f'{erp_base_url()}/api/Ports/OriginPorts', headers=headers, timeout=5)
                 if op_resp.status_code == 200:
                     for p in op_resp.json():
                         if p.get('isActive') and p.get('name'):
                             origins.append(f"{p['name']} ({p.get('code', '')})")
             if not destinations:
-                dp_resp = requests.get('http://realnexus.comit.cloud:5000/api/Ports/DestinationPorts', headers=headers, timeout=5)
+                dp_resp = requests.get(f'{erp_base_url()}/api/Ports/DestinationPorts', headers=headers, timeout=5)
                 if dp_resp.status_code == 200:
                     for p in dp_resp.json():
                         if p.get('isActive') and p.get('name'):
                             destinations.append(f"{p['name']} ({p.get('code', '')})")
+    except _NoBranchMappedError:
+        flash(_NO_BRANCH_MSG, 'danger')
     except Exception as e:
         print("Error fetching ports from API:", e)
         origins = [o[0] for o in db.session.query(Rate.origin).distinct().all() if o[0]]
@@ -2832,9 +2807,9 @@ def rate_results():
         data = None
         
         if quote_number:
-            headers = {'accept': 'application/json', 'x-api-key': '1'}
+            headers = {'accept': 'application/json', 'x-api-key': erp_api_key()}
             try:
-                resp = requests.get(f"http://realnexus.comit.cloud:5000/api/Quotations/{quote_number}", headers=headers, timeout=10)
+                resp = requests.get(f"{erp_base_url()}/api/Quotations/{quote_number}", headers=headers, timeout=10)
                 if resp.status_code == 200:
                     data = resp.json().get('quotation', {})
             except Exception as e:
@@ -2928,42 +2903,32 @@ def rate_results():
                 
                 if pol_locode and pod_locode:
                     try:
-                        branch_id = None
-                        if current_user.branches:
-                            try: branch_id = int(current_user.branches[0].branch_id)
-                            except: pass
-                        if not branch_id:
-                            from app.models.models import Branch
-                            _fb = Branch.query.first()
-                            branch_id = int(_fb.id) if _fb else 23
+                        branch_id = _get_user_branch_id()
+                        if branch_id is None:
+                            raise _NoBranchMappedError(_NO_BRANCH_MSG)
                         c_date = None
                         if query.get('cargo_ready_date'):
                             c_date = str(query.get('cargo_ready_date'))[:10]
                         elif header.get('validFrom'):
                             c_date = str(header.get('validFrom'))[:10]
 
-                        sched_url = f"http://realnexus.comit.cloud:5000/api/Schedules?portOfLoading={pol_locode}&portOfDischarge={pod_locode}&product=lcl&branchID={branch_id}"
+                        sched_url = f"{erp_base_url()}/api/Schedules?portOfLoading={pol_locode}&portOfDischarge={pod_locode}&product=lcl&branchID={branch_id}"
                         if c_date:
                             sched_url += f"&closingDate={c_date}"
-                        sched_resp = requests.get(sched_url, headers={'accept': 'application/json', 'x-api-key': '1'}, timeout=5)
+                        sched_resp = requests.get(sched_url, headers={'accept': 'application/json', 'x-api-key': erp_api_key()}, timeout=5)
                         if sched_resp.status_code == 200:
                             schedules = sched_resp.json()
                             if not isinstance(schedules, list):
                                 schedules = []
                         if not schedules and c_date:
-                            sched_url_broad = f"http://realnexus.comit.cloud:5000/api/Schedules?portOfLoading={pol_locode}&portOfDischarge={pod_locode}&product=lcl&closingDate=2026-01-01&branchID={branch_id}"
-                            sched_resp_broad = requests.get(sched_url_broad, headers={'accept': 'application/json', 'x-api-key': '1'}, timeout=5)
+                            sched_url_broad = f"{erp_base_url()}/api/Schedules?portOfLoading={pol_locode}&portOfDischarge={pod_locode}&product=lcl&closingDate=2026-01-01&branchID={branch_id}"
+                            sched_resp_broad = requests.get(sched_url_broad, headers={'accept': 'application/json', 'x-api-key': erp_api_key()}, timeout=5)
                             if sched_resp_broad.status_code == 200:
                                 schedules = sched_resp_broad.json()
                                 if not isinstance(schedules, list):
                                     schedules = []
-                        if not schedules:
-                            sched_url_fb = f"http://realnexus.comit.cloud:5000/api/Schedules?portOfLoading={pol_locode}&portOfDischarge={pod_locode}&product=lcl"
-                            sched_resp_fb = requests.get(sched_url_fb, headers={'accept': 'application/json', 'x-api-key': '1'}, timeout=5)
-                            if sched_resp_fb.status_code == 200:
-                                schedules = sched_resp_fb.json()
-                                if not isinstance(schedules, list):
-                                    schedules = []
+                    except _NoBranchMappedError:
+                        raise
                     except Exception as e:
                         print(f"Failed to fetch schedules: {e}")
 
@@ -3134,6 +3099,8 @@ def rate_results():
                     },
                     'breakdown': lines
                 }]
+            except _NoBranchMappedError:
+                flash(_NO_BRANCH_MSG, "danger")
             except Exception as e:
                 flash(f"Error processing API quotation data: {str(e)}", "danger")
         else:
@@ -3631,7 +3598,12 @@ _SHIPMENTS_CACHE = {} # (account_id, page, per_page): (expires_at, items, total_
 def my_shipments():
     page = request.args.get('page', 1, type=int)
     per_page = request.args.get('per_page', 10, type=int)
-    account_id = _resolve_customer_account_id(4128)
+    account_id = _get_user_account_id()
+    if account_id is None:
+        if request.is_json or '/api/my-shipments' in request.path or request.args.get('format') == 'json':
+            return jsonify({'status': 'error', 'message': _NO_ACCOUNT_MSG}), 403
+        flash(_NO_ACCOUNT_MSG, 'danger')
+        return render_template('customer/shipments.html', shipments=[], pagination=ApiPagination([], page, per_page, 0))
     cache_key = (account_id, page, per_page)
     now = time.time()
     
@@ -3647,13 +3619,13 @@ def my_shipments():
                 })
             return render_template('customer/shipments.html', shipments=cached_items, pagination=pagination)
 
-    url = "http://realnexus.comit.cloud:5000/api/Bookings"
+    url = f"{erp_base_url()}/api/Bookings"
     params = {
         "accountId": account_id,
         "page": page,
         "pageSize": per_page
     }
-    headers = {'accept': 'application/json', 'x-api-key': '1'}
+    headers = {'accept': 'application/json', 'x-api-key': erp_api_key()}
     
     items = []
     total_records = 0
@@ -3680,7 +3652,7 @@ def my_shipments():
                     return b_ref, bkg_cache[b_ref]
                 try:
                     q_ref = urllib.parse.quote(b_ref, safe='')
-                    u = f"http://realnexus.comit.cloud:5000/api/Bookings/{q_ref}?accountId={account_id}"
+                    u = f"{erp_base_url()}/api/Bookings/{q_ref}?accountId={account_id}"
                     r_d = requests.get(u, headers=headers, timeout=2.5)
                     if r_d.status_code == 200:
                         comms = r_d.json().get('commodities', [])
@@ -3724,12 +3696,14 @@ def export_shipments_excel():
     import pandas as pd
     from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
     
-    account_id = _resolve_customer_account_id(4128)
-    headers = {'accept': 'application/json', 'x-api-key': '1'}
+    account_id = _get_user_account_id()
+    if account_id is None:
+        abort(403, description=_NO_ACCOUNT_MSG)
+    headers = {'accept': 'application/json', 'x-api-key': erp_api_key()}
     items = []
     
     try:
-        url = "http://realnexus.comit.cloud:5000/api/Bookings"
+        url = f"{erp_base_url()}/api/Bookings"
         resp = requests.get(url, params={"accountId": account_id, "pageSize": 500}, headers=headers, timeout=8)
         if resp.status_code == 200:
             raw_bookings = resp.json().get('bookings', [])
@@ -3815,15 +3789,14 @@ def export_quotes_excel():
     import pandas as pd
     from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
     
-    customer_id = 1
-    if current_user.accounts:
-        try: customer_id = int(current_user.accounts[0].account_id)
-        except: pass
-        
-    headers = {'accept': 'application/json', 'x-api-key': '1'}
+    customer_id = _get_user_account_id()
+    if customer_id is None:
+        abort(403, description=_NO_ACCOUNT_MSG)
+
+    headers = {'accept': 'application/json', 'x-api-key': erp_api_key()}
     quotes_list = []
     try:
-        url = "http://realnexus.comit.cloud:5000/api/Quotations"
+        url = f"{erp_base_url()}/api/Quotations"
         resp = requests.get(url, params={"accountId": customer_id, "pageSize": 500}, headers=headers, timeout=8)
         if resp.status_code == 200:
             data = resp.json()
@@ -3953,10 +3926,13 @@ def export_quotes_excel():
 @customer.route('/shipment/<booking_id>', endpoint='shipment_detail')
 @login_required
 def shipment_detail(booking_id):
-    headers = {'accept': 'application/json', 'x-api-key': '1'}
+    headers = {'accept': 'application/json', 'x-api-key': erp_api_key()}
     ref_cand = urllib.parse.unquote(str(booking_id)).strip()
-    candidate_accounts = _get_candidate_account_ids(4128)
-    
+    account_id = _get_user_account_id()
+    if account_id is None:
+        abort(403, description=_NO_ACCOUNT_MSG)
+    candidate_accounts = [account_id]
+
     booking_obj = None
     list_item = None
     detail_data = None
@@ -3966,7 +3942,7 @@ def shipment_detail(booking_id):
     if '/' in ref_cand:
         for acc in candidate_accounts:
             try:
-                url = f"http://realnexus.comit.cloud:5000/api/Bookings/{urllib.parse.quote(ref_cand, safe='')}"
+                url = f"{erp_base_url()}/api/Bookings/{urllib.parse.quote(ref_cand, safe='')}"
                 r_d = requests.get(url, params={'accountId': acc}, headers=headers, timeout=5)
                 if r_d.status_code == 200:
                     detail_data = r_d.json()
@@ -3979,7 +3955,7 @@ def shipment_detail(booking_id):
     search_accounts = [resolved_account_id] if resolved_account_id else candidate_accounts
     for acc in search_accounts:
         try:
-            r_list = requests.get("http://realnexus.comit.cloud:5000/api/Bookings", params={'accountId': acc, 'pageSize': 100}, headers=headers, timeout=5)
+            r_list = requests.get(f"{erp_base_url()}/api/Bookings", params={'accountId': acc, 'pageSize': 100}, headers=headers, timeout=5)
             if r_list.status_code == 200:
                 for b_raw in r_list.json().get('bookings', []):
                     b_id_str = str(b_raw.get('bookingId') or '')
@@ -3996,10 +3972,10 @@ def shipment_detail(booking_id):
     # 3. If detail_data not yet retrieved (e.g. numeric ID), fetch using resolved b_ref
     if not detail_data:
         b_ref = (list_item.get('bookingRef') if list_item else ref_cand) or ''
-        acc_to_use = resolved_account_id or (candidate_accounts[0] if candidate_accounts else 4128)
+        acc_to_use = account_id
         if b_ref and '/' in b_ref:
             try:
-                url = f"http://realnexus.comit.cloud:5000/api/Bookings/{urllib.parse.quote(str(b_ref).strip(), safe='')}"
+                url = f"{erp_base_url()}/api/Bookings/{urllib.parse.quote(str(b_ref).strip(), safe='')}"
                 r_d = requests.get(url, params={'accountId': acc_to_use}, headers=headers, timeout=5)
                 if r_d.status_code == 200:
                     detail_data = r_d.json()
@@ -4295,23 +4271,16 @@ def api_schedules_search():
     pod = request.args.get('pod', '').strip()
     c_date = request.args.get('closingDate', '').strip()
     
-    branch_id = None
-    if current_user.branches:
-        try:
-            branch_id = int(current_user.branches[0].branch_id)
-        except Exception:
-            pass
-    if not branch_id:
-        from app.models.models import Branch
-        _fb = Branch.query.first()
-        branch_id = int(_fb.id) if _fb else 23
+    branch_id = _get_user_branch_id()
+    if branch_id is None:
+        return jsonify({'schedules': [], 'message': _NO_BRANCH_MSG}), 403
 
-    headers = {'accept': 'application/json', 'x-api-key': '1'}
+    headers = {'accept': 'application/json', 'x-api-key': erp_api_key()}
     
     if not pol or not pod:
         return jsonify({'schedules': [], 'message': 'POL and POD are required.'})
 
-    sched_url = f"http://realnexus.comit.cloud:5000/api/Schedules?portOfLoading={pol}&portOfDischarge={pod}&product=lcl&branchID={branch_id}"
+    sched_url = f"{erp_base_url()}/api/Schedules?portOfLoading={pol}&portOfDischarge={pod}&product=lcl&branchID={branch_id}"
     if c_date:
         sched_url += f"&closingDate={c_date}"
         
@@ -4325,16 +4294,10 @@ def api_schedules_search():
         
         # Fallback to broader search if specific date yielded no results
         if not schedules and c_date:
-            sched_url_broad = f"http://realnexus.comit.cloud:5000/api/Schedules?portOfLoading={pol}&portOfDischarge={pod}&product=lcl&closingDate=2026-01-01&branchID={branch_id}"
+            sched_url_broad = f"{erp_base_url()}/api/Schedules?portOfLoading={pol}&portOfDischarge={pod}&product=lcl&closingDate=2026-01-01&branchID={branch_id}"
             resp_broad = requests.get(sched_url_broad, headers=headers, timeout=5)
             if resp_broad.status_code == 200 and isinstance(resp_broad.json(), list):
                 schedules = resp_broad.json()
-
-        if not schedules:
-            sched_url_fb = f"http://realnexus.comit.cloud:5000/api/Schedules?portOfLoading={pol}&portOfDischarge={pod}&product=lcl"
-            resp_fb = requests.get(sched_url_fb, headers=headers, timeout=5)
-            if resp_fb.status_code == 200 and isinstance(resp_fb.json(), list):
-                schedules = resp_fb.json()
     except Exception as e:
         print(f"Error searching schedules: {e}")
 
@@ -4353,11 +4316,11 @@ def api_ports_list():
     if _PORTS_LIST_CACHE['data'] is not None and now < _PORTS_LIST_CACHE['expires_at']:
         return jsonify(_PORTS_LIST_CACHE['data'])
 
-    headers = {'accept': 'application/json', 'x-api-key': '1'}
+    headers = {'accept': 'application/json', 'x-api-key': erp_api_key()}
     all_ports_dict = {}
 
     try:
-        op_resp = requests.get('http://realnexus.comit.cloud:5000/api/Ports/OriginPorts', headers=headers, timeout=5)
+        op_resp = requests.get(f'{erp_base_url()}/api/Ports/OriginPorts', headers=headers, timeout=5)
         if op_resp.status_code == 200:
             for p in op_resp.json():
                 code = (p.get('code') or p.get('unlocode') or p.get('locode') or '').strip()
@@ -4366,7 +4329,7 @@ def api_ports_list():
                 if code and name:
                     all_ports_dict[code] = {'code': code, 'name': name, 'country': country}
 
-        dp_resp = requests.get('http://realnexus.comit.cloud:5000/api/Ports/DestinationPorts', headers=headers, timeout=5)
+        dp_resp = requests.get(f'{erp_base_url()}/api/Ports/DestinationPorts', headers=headers, timeout=5)
         if dp_resp.status_code == 200:
             for p in dp_resp.json():
                 code = (p.get('code') or p.get('unlocode') or p.get('locode') or '').strip()

@@ -137,6 +137,9 @@ def create_app(config_class=Config):
     app = Flask(__name__)
     app.config.from_object(config_class)
 
+    from app.services.erp_client import validate_erp_config
+    validate_erp_config(app)
+
     # Set up basic JSON logging structure
     if not app.debug:
         try:
@@ -360,59 +363,6 @@ def create_app(config_class=Config):
         return response
 
     return app
-
-def seed_admin():
-    from app.models.models import User
-    from werkzeug.security import generate_password_hash
-
-    admin_user = User.query.filter_by(email='admin@axeglobal.com').first()
-    if not admin_user:
-        admin_user = User(
-            name='System Admin',
-            email='admin@axeglobal.com',
-            password_hash=generate_password_hash('Admin@123456!'),
-            role='customer_admin',
-            status='active'
-        )
-        db.session.add(admin_user)
-        db.session.commit()
-        print("Admin user created: admin@axeglobal.com / Admin@123456!")
-
-    demo_customer = User.query.filter_by(email='customer@demo.com').first()
-    if not demo_customer:
-        demo_customer = User(
-            name='Demo Customer',
-            email='customer@demo.com',
-            password_hash=generate_password_hash('Customer@123456!'),
-            role='customer',
-            status='active',
-            erp_contact_id=11612
-        )
-        db.session.add(demo_customer)
-        db.session.commit()
-        print("Demo customer created: customer@demo.com / Customer@123456!")
-    else:
-        demo_customer.erp_contact_id = 11612
-        db.session.commit()
-
-    from app.models.models import UserAccountMapping
-    # Ensure account 4294 is mapped
-    if not UserAccountMapping.query.filter_by(user_id=demo_customer.id, account_id='4294').first():
-        db.session.add(UserAccountMapping(user_id=demo_customer.id, account_id='4294'))
-    # The demo customer admin manages customer ID 4294
-    if not UserAccountMapping.query.filter_by(user_id=admin_user.id, account_id='4294').first():
-        db.session.add(UserAccountMapping(user_id=admin_user.id, account_id='4294'))
-    db.session.commit()
-
-    # Sync branches from ERP into database and dynamically discover customer branches
-    try:
-        from app.services.branch_service import sync_branches_from_erp, discover_and_map_user_branches
-        sync_branches_from_erp()
-        discover_and_map_user_branches(demo_customer)
-    except Exception as e:
-        print("[seed] Error syncing branches from ERP:", e)
-
-    print("Demo customer mappings seeded/verified.")
 
 
 def seed_lookups():

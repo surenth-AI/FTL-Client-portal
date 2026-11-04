@@ -2,6 +2,7 @@ import requests
 import os
 import json
 import time
+from app.services.erp_client import erp_base_url, erp_api_key
 
 CACHE_FILE_PATH = os.path.join(os.path.dirname(__file__), 'master_data_cache.json')
 CACHE_TTL = 3600  # 1 hour in seconds
@@ -53,10 +54,10 @@ def get_code_list(type_name: str):
             return [DummyLookup(item['code'], item['name']) for item in data]
             
     # Cache expired or missing -> fetch from external API
-    url = f"http://realnexus.comit.cloud:5000/api/CodeLists/{type_name}"
+    url = f"{erp_base_url()}/api/CodeLists/{type_name}"
     headers = {
         "accept": "text/plain",
-        "x-api-key": "1"
+        "x-api-key": erp_api_key()
     }
     
     fetched_list = []

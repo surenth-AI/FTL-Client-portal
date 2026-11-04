@@ -79,6 +79,12 @@ class Config:
     MAX_CONTENT_LENGTH = 16 * 1024 * 1024  # 16 MB max upload
     UPLOAD_FOLDER = os.path.join(BASE_DIR, 'uploads')
 
+    # -------------------------------------------------------------
+    # Realnexus ERP API (required, no defaults; set in .env)
+    # -------------------------------------------------------------
+    ERP_API_BASE_URL = os.environ.get('ERP_API_BASE_URL')
+    ERP_API_KEY = os.environ.get('ERP_API_KEY')
+
     # Company Branding & Legal Details
     COMPANY_DETAILS = {
         'name': 'AxeGlobal Logistics GmbH',

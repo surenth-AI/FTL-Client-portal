@@ -2,9 +2,11 @@ import requests
 from app import db
 from app.models.models import Branch, UserBranchMapping, UserAccountMapping
 
-ERP_BRANCHES_URL = "http://realnexus.comit.cloud:5000/api/Branches/Branches"
-ERP_ACCOUNTS_URL = "http://realnexus.comit.cloud:5000/api/Accounts/Accounts"
-ERP_HEADERS = {'x-api-key': '1', 'accept': 'application/json'}
+from app.services.erp_client import erp_base_url, erp_api_key
+
+
+def _erp_headers():
+    return {'x-api-key': erp_api_key(), 'accept': 'application/json'}
 
 def sync_branches_from_erp():
     """
@@ -12,7 +14,7 @@ def sync_branches_from_erp():
     directly into the 'branch' database table.
     """
     try:
-        resp = requests.get(ERP_BRANCHES_URL, headers=ERP_HEADERS, timeout=8)
+        resp = requests.get(f"{erp_base_url()}/api/Branches/Branches", headers=_erp_headers(), timeout=8)
         if resp.status_code == 200:
             branches_data = resp.json()
             for b in branches_data:
@@ -100,7 +102,7 @@ def discover_and_map_user_branches(user, account_ids=None, explicit_branch_ids=N
             branches = get_all_branches()
             uuid_to_bid = {str(b.uuid).lower().strip(): str(b.id) for b in branches if b.uuid}
 
-            resp = requests.get(ERP_ACCOUNTS_URL, headers=ERP_HEADERS, timeout=8)
+            resp = requests.get(f"{erp_base_url()}/api/Accounts/Accounts", headers=_erp_headers(), timeout=8)
             if resp.status_code == 200:
                 accounts_data = resp.json()
                 acc_set = set(target_accounts)
