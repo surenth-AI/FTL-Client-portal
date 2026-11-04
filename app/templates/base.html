@@ -210,7 +210,7 @@
         <aside class="sidebar">
             <div class="d-flex align-items-center mb-4 ps-2">
                 {% if not (current_user.is_authenticated and current_user.company and current_user.company.ftl_code == 'AXE') %}
-                <img src="{{ system_logo_url }}" alt="Fast Transit Line" height="65" class="navbar-logo">
+                <img src="{{ system_logo_url }}" alt="{{ system_company_name or 'Logo' }}" height="65" class="navbar-logo">
                 {% else %}
                 <h4 class="text-white fw-bold mb-0 ms-2 mt-2">AxeGlobal</h4>
                 {% endif %}
@@ -360,7 +360,7 @@
                         {% endif %}
                     {% else %}
                         <a href="/">
-                            <img src="{{ system_logo_url }}" alt="Fast Transit Line" height="50" class="navbar-logo">
+                            <img src="{{ system_logo_url }}" alt="{{ system_company_name or 'Logo' }}" height="50" class="navbar-logo">
                         </a>
                     {% endif %}
 

@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% block title %}Quotations Available - Fast Transit Line{% endblock %}
+{% block title %}Quotations Available{% if system_company_name %} - {{ system_company_name }}{% endif %}{% endblock %}
 
 {% block content %}
 <style>
@@ -894,7 +894,7 @@
                 <div class="offer-main">
                     <div class="offer-price-block">
                         <div class="price-label">Total</div>
-                        <div class="price-amount"><span class="currency">{{ res.quotation_currency or res.api_quote.tariff.quotationCurrency|default('USD') }}</span> {{ "%.2f"|format(res.total_cost) }}</div>
+                        <div class="price-amount"><span class="currency">{{ res.quotation_currency or '' }}</span> {{ "%.2f"|format(res.total_cost) }}</div>
                         <div class="price-valid">📅 Valid until {{ res.rate.validity_end }}</div>
                         <form action="{{ url_for('customer.save_quote') }}" method="POST" class="m-0 p-0"
                             onsubmit="event.preventDefault(); submitSaveQuote(this, 'card-{{ loop.index }}');">
@@ -927,7 +927,9 @@
 
                         </div>
                         <div class="charges-row">
-                            {% if (query.get('traffic_type') or 'EX') == 'IM' %}
+                            {% if res.traffic_type not in ['EX', 'IM'] %}
+                            <span class="charge-pill {% if res.has_freight_charges %}included{% else %}excluded{% endif %}"><span class="dot"></span>Freight &amp; Surcharges</span>
+                            {% elif res.traffic_type == 'IM' %}
                             <span class="charge-pill {% if res.has_destination_charges %}included{% else %}excluded{% endif %}"><span class="dot"></span>Destination Charges</span>
                             <span class="charge-pill {% if res.has_freight_charges %}included{% else %}excluded{% endif %}"><span class="dot"></span>Freight &amp; Surcharges</span>
                             {% if res.has_origin_charges %}
@@ -983,11 +985,11 @@
                                 <tr>
                                     <td class="code-cell">{{ line.articleCode or line.chargeCode or line.id or '—' }}</td>
                                     <td><strong>{{ line.articleName or line.chargeName or line.description or 'Standard Charge' }}</strong></td>
-                                    <td><span class="base-cell">{{ 'W/M' if (line.calcCode or line.calcCodeBase or line.unitCode) in ['MTQ', 'KGM'] else ('LUMPSUM' if (line.calcCode or line.calcCodeBase or line.unitCode) == 'ACT' else (line.calcCode or line.calcCodeBase or line.unitCode or 'W/M')) }}</span></td>
+                                    <td><span class="base-cell">{{ 'W/M' if (line.calcCode or line.calcCodeBase or line.unitCode) in ['MTQ', 'KGM'] else ('LUMPSUM' if (line.calcCode or line.calcCodeBase or line.unitCode) == 'ACT' else (line.calcCode or line.calcCodeBase or line.unitCode or '')) }}</span></td>
                                     <td class="num">{{ line.appliedQty if line.appliedQty is defined and line.appliedQty is not none else (line.quantity|default(1)) }}</td>
-                                    <td class="num">{{ line.currency|default('USD') }} {{ "%.2f"|format(line.appliedRate if line.appliedRate is defined and line.appliedRate is not none else line.amount) }}</td>
+                                    <td class="num">{{ (line.currency or '') }} {{ "%.2f"|format(line.appliedRate if line.appliedRate is defined and line.appliedRate is not none else line.amount) }}</td>
                                     <td class="num fx-cell">{% if line.exchangeRate and line.exchangeRate != 1 and line.invoiceCurrency %}1 {{ line.currency }} = {{ "%.4f"|format(line.exchangeRate) }} {{ line.invoiceCurrency }}{% else %}—{% endif %}</td>
-                                    <td class="num final-cell"><strong>{% if line.invoiceCurrency and line.invoiceCurrencyAmount %}{{ line.invoiceCurrency }} {{ "%.2f"|format(line.invoiceCurrencyAmount) }}{% else %}{{ line.currency|default('USD') }} {{ "%.2f"|format(line.amount) }}{% endif %}</strong></td>
+                                    <td class="num final-cell"><strong>{% if line.invoiceCurrency and line.invoiceCurrencyAmount %}{{ line.invoiceCurrency }} {{ "%.2f"|format(line.invoiceCurrencyAmount) }}{% else %}{{ (line.currency or '') }} {{ "%.2f"|format(line.amount) }}{% endif %}</strong></td>
                                 </tr>
                                 {% endfor %}
                                 {% else %}
@@ -999,7 +1001,7 @@
                         </table>
                         <div class="breakdown-total-row">
                             <span class="label">Total</span>
-                            <span class="amount">{{ res.quotation_currency or res.api_quote.tariff.quotationCurrency|default('USD') }} {{ "%.2f"|format(res.total_cost) }}</span>
+                            <span class="amount">{{ res.quotation_currency or '' }} {{ "%.2f"|format(res.total_cost) }}</span>
                         </div>
                     </div>
                 </div>
@@ -1036,7 +1038,7 @@
                     <td>{{ res.transit_days ~ ' days' if res.transit_days and res.transit_days > 0 else '-' }}</td>
                     <td>
                         {% set incl = [] %}
-                        {% if (query.get('traffic_type') or 'EX') == 'IM' %}
+                        {% if res.traffic_type == 'IM' %}
                             {% if res.has_destination_charges %}{% set _ = incl.append('Destination') %}{% endif %}
                             {% if res.has_freight_charges %}{% set _ = incl.append('Freight') %}{% endif %}
                             {% if res.has_origin_charges %}{% set _ = incl.append('Origin') %}{% endif %}
@@ -1045,7 +1047,7 @@
                             {% if res.has_freight_charges %}{% set _ = incl.append('Freight') %}{% endif %}
                             {% if res.has_destination_charges %}{% set _ = incl.append('Destination') %}{% endif %}
                         {% endif %}
-                        {{ incl|join(' + ') if incl else 'Freight' }}
+                        {{ incl|join(' + ') if incl else '-' }}
                     </td>
                     <td>
                         {{ res.next_closing or '-' }}
@@ -1056,7 +1058,7 @@
                             more</a>
                         {% endif %}
                     </td>
-                    <td class="price-cell">{{ res.quotation_currency or res.api_quote.tariff.quotationCurrency|default('USD') }} {{ "%.2f"|format(res.total_cost) }}</td>
+                    <td class="price-cell">{{ res.quotation_currency or '' }} {{ "%.2f"|format(res.total_cost) }}</td>
                     <td style="display:flex; gap:0.5rem; align-items:center; justify-content: flex-end;"
                         onclick="event.stopPropagation();">
                         <a href="{{ url_for('customer.new_booking') }}" class="btn btn-book" style="padding: 0.5rem 1rem; width: auto; text-decoration:none;">Book</a>
@@ -1086,11 +1088,11 @@
                                         <tr>
                                             <td class="code-cell">{{ line.articleCode or line.chargeCode or line.id or '—' }}</td>
                                             <td><strong>{{ line.articleName or line.chargeName or line.description or 'Standard Charge' }}</strong></td>
-                                            <td><span class="base-cell">{{ 'W/M' if (line.calcCode or line.calcCodeBase or line.unitCode) in ['MTQ', 'KGM'] else ('LUMPSUM' if (line.calcCode or line.calcCodeBase or line.unitCode) == 'ACT' else (line.calcCode or line.calcCodeBase or line.unitCode or 'W/M')) }}</span></td>
+                                            <td><span class="base-cell">{{ 'W/M' if (line.calcCode or line.calcCodeBase or line.unitCode) in ['MTQ', 'KGM'] else ('LUMPSUM' if (line.calcCode or line.calcCodeBase or line.unitCode) == 'ACT' else (line.calcCode or line.calcCodeBase or line.unitCode or '')) }}</span></td>
                                             <td class="num">{{ line.appliedQty if line.appliedQty is defined and line.appliedQty is not none else (line.quantity|default(1)) }}</td>
-                                            <td class="num">{{ line.currency|default('USD') }} {{ "%.2f"|format(line.appliedRate if line.appliedRate is defined and line.appliedRate is not none else line.amount) }}</td>
+                                            <td class="num">{{ (line.currency or '') }} {{ "%.2f"|format(line.appliedRate if line.appliedRate is defined and line.appliedRate is not none else line.amount) }}</td>
                                             <td class="num fx-cell">{% if line.exchangeRate and line.exchangeRate != 1 and line.invoiceCurrency %}1 {{ line.currency }} = {{ "%.4f"|format(line.exchangeRate) }} {{ line.invoiceCurrency }}{% else %}—{% endif %}</td>
-                                            <td class="num final-cell"><strong>{% if line.invoiceCurrency and line.invoiceCurrencyAmount %}{{ line.invoiceCurrency }} {{ "%.2f"|format(line.invoiceCurrencyAmount) }}{% else %}{{ line.currency|default('USD') }} {{ "%.2f"|format(line.amount) }}{% endif %}</strong></td>
+                                            <td class="num final-cell"><strong>{% if line.invoiceCurrency and line.invoiceCurrencyAmount %}{{ line.invoiceCurrency }} {{ "%.2f"|format(line.invoiceCurrencyAmount) }}{% else %}{{ (line.currency or '') }} {{ "%.2f"|format(line.amount) }}{% endif %}</strong></td>
                                         </tr>
                                         {% endfor %}
                                         {% else %}

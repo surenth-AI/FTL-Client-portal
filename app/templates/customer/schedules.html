@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Sailing Schedule - Fast Transit Line{% endblock %}
+{% block title %}Sailing Schedule{% if system_company_name %} - {{ system_company_name }}{% endif %}{% endblock %}
 
 {% block content %}
 <!-- SheetJS for Excel Export -->

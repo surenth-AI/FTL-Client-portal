@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}My Profile (Admin) - Fast Transit Line{% endblock %}
+{% block title %}My Profile (Admin){% if system_company_name %} - {{ system_company_name }}{% endif %}{% endblock %}
 
 {% block content %}
 <div class="row gx-4 gy-4 animate-fade-up">

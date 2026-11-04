@@ -196,7 +196,7 @@ def post_booking_to_api(booking_id):
             "delLocation": del_name,
             "vessel": booking.vessel_name or "",
             "voyage": booking.voyage_number or "",
-            "trafficType": booking.traffic_type or "EX",
+            "trafficType": booking.traffic_type or "",
             "isRoutingOrder": True,
             "isHazmat": is_hazmat,
             "totalColli": total_qty,
@@ -277,6 +277,65 @@ def terms_conditions():
     return resp
 
 _DASHBOARD_STATS_CACHE = {}  # account_id: (expires_at, data)
+
+
+_PACKAGE_LABELS_CACHE = {'timestamp': 0, 'labels': {}}
+
+
+def _package_label(code):
+    """Package name from the ERP code lists (packagecode, freighttransporttype).
+
+    No hardcoded names: if the ERP list has no entry the ERP code itself is shown,
+    and '' when there is no code at all.
+    """
+    code_str = str(code or '').strip()
+    if not code_str:
+        return ''
+    now = time.time()
+    if now - _PACKAGE_LABELS_CACHE['timestamp'] > 3600 or not _PACKAGE_LABELS_CACHE['labels']:
+        labels = {}
+        try:
+            from app.services.master_data import get_code_list
+            for list_name in ('freighttransporttype', 'packagecode'):
+                for entry in get_code_list(list_name) or []:
+                    if entry.code and entry.name:
+                        labels[str(entry.code).strip().upper()] = str(entry.name)
+        except Exception as e:
+            current_app.logger.warning(f"Could not load package code lists: {e}")
+        _PACKAGE_LABELS_CACHE['labels'] = labels
+        _PACKAGE_LABELS_CACHE['timestamp'] = now
+    return _PACKAGE_LABELS_CACHE['labels'].get(code_str.upper(), code_str)
+
+
+def _service_type_label(raw):
+    """'LCL' or 'FCL' only when the value says so; '' when unknown (no default)."""
+    val = str(raw or '').upper()
+    if 'LCL' in val:
+        return 'LCL'
+    if 'FCL' in val:
+        return 'FCL'
+    return ''
+
+
+def _quote_number_from_header(header):
+    """Quote number exactly as the ERP gives it.
+
+    Uses quoteNumber/quotationNo when present, otherwise builds it from the ERP's own
+    quoPrefix1/quoPrefix2 and quotationId. Never invents a prefix or year; falls back
+    to the bare quotationId, or '' when the ERP returned nothing usable.
+    """
+    if not isinstance(header, dict):
+        return ''
+    num = header.get('quoteNumber') or header.get('quotationNo')
+    if num:
+        return str(num)
+    q_id = header.get('quotationId')
+    if not q_id:
+        return ''
+    p1, p2 = header.get('quoPrefix1'), header.get('quoPrefix2')
+    if p1 and p2:
+        return f"{p1}-{p2}-{q_id}"
+    return str(q_id)
 
 def _get_user_account_id():
     """Return the ERP account ID mapped to the logged-in user in the DB.
@@ -464,20 +523,22 @@ def api_my_quotes():
             quote_cache = globals()['_GLOBAL_QUOTE_DETAILS_CACHE']
 
             quote_details_map = {}
+            # Resolved here: the worker threads below have no Flask app context, so calling
+            # erp_base_url() inside them raised and every detail fetch silently failed.
+            detail_base_url = erp_base_url()
             def _fetch_detail(it):
-                # If commodities or tariff lines already exist, detail request is not needed
-                if isinstance(it, dict) and (it.get('commodities') or it.get('tariff', {}).get('lines')):
+                # Packages and weight only exist in the detail's commodities, so the detail is
+                # needed whenever the list item has no commodities (tariff lines alone are not enough)
+                if isinstance(it, dict) and it.get('quotation', it).get('commodities'):
                     return None, {}
                 header_obj = it.get('quotation', it).get('header', it)
-                q_num = header_obj.get('quoteNumber') or header_obj.get('quotationNo')
-                q_id = header_obj.get('quotationId')
-                ref_cand = q_num or (f"QUO-2026-{q_id}" if q_id else None)
+                ref_cand = _quote_number_from_header(header_obj) or None
                 if not ref_cand:
                     return None, {}
                 if ref_cand in quote_cache:
                     return ref_cand, quote_cache[ref_cand]
                 try:
-                    r_det = requests.get(f"{erp_base_url()}/api/Quotations/{ref_cand}?accountId={customer_id}", headers=headers, timeout=1.5)
+                    r_det = requests.get(f"{detail_base_url}/api/Quotations/{ref_cand}", params={'accountId': customer_id}, headers=headers, timeout=6)
                     if r_det.status_code == 200:
                         det = r_det.json().get('quotation', {})
                         if det:
@@ -489,8 +550,8 @@ def api_my_quotes():
 
             try:
                 items_needing_detail = [
-                    it for it in items 
-                    if not (isinstance(it, dict) and (it.get('commodities') or it.get('tariff', {}).get('lines')))
+                    it for it in items
+                    if not (isinstance(it, dict) and it.get('quotation', it).get('commodities'))
                 ]
                 if items_needing_detail:
                     with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, len(items_needing_detail) or 1)) as executor:
@@ -501,11 +562,6 @@ def api_my_quotes():
             except Exception as ex:
                 print(f"Parallel quote details fetch error: {ex}")
 
-            PKG_MAP = {
-                'BX': 'Box', 'PX': 'Pallet', 'CR': 'Crate', 'DR': 'Drum', 'BG': 'Bag',
-                'ZR': 'IBC', 'CT': 'Carton', 'CTN': 'Carton', 'CS': 'Case', 'CL': 'Colis',
-                'SK': 'Skid', 'RL': 'Roll', '20CN': "20' Container", '40CN': "40' Container"
-            }
 
             for item in items:
                 q_item = item.get('quotation', item)
@@ -514,9 +570,7 @@ def api_my_quotes():
                 lines = tariff.get('lines', []) or []
                 
                 quote_id = header.get('quotationId')
-                prefix1 = header.get('quoPrefix1', 'QUO')
-                prefix2 = header.get('quoPrefix2', '2026')
-                api_booking_ref = header.get('quoteNumber') or header.get('quotationNo') or f"{prefix1}-{prefix2}-{quote_id}"
+                api_booking_ref = _quote_number_from_header(header)
                 
                 detail_obj = quote_details_map.get(api_booking_ref, {}) or quote_details_map.get(quote_id, {})
                 if not lines:
@@ -655,7 +709,7 @@ def api_my_quotes():
                     c_vol = float(local_booking.volume or 0.0)
                     if local_booking.cargo_items:
                         c_weight = sum(float(ci.weight_kg or 0.0) for ci in local_booking.cargo_items)
-                        pkg_parts = [f"{ci.quantity} x {PKG_MAP.get(str(ci.package_type or '').upper(), ci.package_type or 'Pkg')}" for ci in local_booking.cargo_items if ci.quantity]
+                        pkg_parts = [f"{ci.quantity} x {_package_label(ci.package_type)}" for ci in local_booking.cargo_items if ci.quantity]
                         c_packages = ", ".join(pkg_parts)
                         c_desc = local_booking.cargo_items[0].description if local_booking.cargo_items else ""
 
@@ -667,8 +721,7 @@ def api_my_quotes():
                 if not c_packages and commodities:
                     pkg_parts = []
                     for cm in commodities:
-                        p_code = (cm.get('packageCode') or cm.get('packageTypeDescription') or 'Pkg').upper()
-                        p_label = PKG_MAP.get(p_code, p_code.capitalize())
+                        p_label = cm.get('packageTypeDescription') or _package_label(cm.get('packageCode'))
                         n_pkg = cm.get('nrPackages') or 1
                         pkg_parts.append(f"{n_pkg} x {p_label}")
                     c_packages = ", ".join(pkg_parts)
@@ -721,32 +774,31 @@ def api_my_quotes():
                 except Exception:
                     total_volume = 0.0
 
-                # Charge determination logic based on FC, LC, and trafficType
-                t_type_mq = (header.get('trafficType') or item.get('trafficType') or 'EX').upper()
-                has_fc_mq = any(
-                    (l.get('articleCostGroup') or '').upper() == 'FC'
-                    or 'FREIGHT' in (l.get('articleName') or '').upper()
-                    or 'OCEAN' in (l.get('articleName') or '').upper()
-                    for l in lines
-                )
-                # Freight Charge (FC) represents ocean freight; if present, Freight & Surcharges shown as included
-                has_freight_surcharges = has_fc_mq if lines else True
-
-                has_lc_mq = any(
-                    (l.get('articleCostGroup') or '').upper() in ['LC', 'OLC', 'DC', 'DLC']
-                    or l.get('isLocalCharge') is True
-                    for l in lines
-                )
-
-                if t_type_mq == 'EX':
-                    has_origin_charges = has_lc_mq if lines else True
-                    has_dest_charges = any((l.get('articleCostGroup') or '').upper() in ['DC', 'DLC'] for l in lines)
-                elif t_type_mq == 'IM':
-                    has_origin_charges = any((l.get('articleCostGroup') or '').upper() in ['OLC'] for l in lines)
-                    has_dest_charges = has_lc_mq if lines else True
-                else:
-                    has_origin_charges = has_lc_mq if lines else True
-                    has_dest_charges = False
+                # Charge determination logic based on FC, LC, and trafficType.
+                # Without tariff lines the inclusions are unknown, so all flags stay None
+                # and the UI shows no charge pills instead of claiming charges are included.
+                t_type_mq = (header.get('trafficType') or item.get('trafficType') or '').upper()
+                has_freight_surcharges = None
+                has_origin_charges = None
+                has_dest_charges = None
+                if lines:
+                    has_freight_surcharges = any(
+                        (l.get('articleCostGroup') or '').upper() == 'FC'
+                        or 'FREIGHT' in (l.get('articleName') or '').upper()
+                        or 'OCEAN' in (l.get('articleName') or '').upper()
+                        for l in lines
+                    )
+                    has_lc_mq = any(
+                        (l.get('articleCostGroup') or '').upper() in ['LC', 'OLC', 'DC', 'DLC']
+                        or l.get('isLocalCharge') is True
+                        for l in lines
+                    )
+                    if t_type_mq == 'IM':
+                        has_origin_charges = any((l.get('articleCostGroup') or '').upper() in ['OLC'] for l in lines)
+                        has_dest_charges = has_lc_mq
+                    elif t_type_mq == 'EX':
+                        has_origin_charges = has_lc_mq
+                        has_dest_charges = any((l.get('articleCostGroup') or '').upper() in ['DC', 'DLC'] for l in lines)
 
                 
                 q_branch_id = header.get('branchId') or header.get('branchID') or (current_user.branches[0].branch_id if current_user.branches else '')
@@ -788,6 +840,7 @@ def api_my_quotes():
                     'weight': f"{total_weight:,.2f}" if total_weight > 0 else (f"{c_weight:,.2f}" if c_weight > 0 else ""),
                     'packages': f"{total_colli} pkgs" if total_colli > 0 else c_packages,
                     'commodity': c_desc,
+                    'traffic_type': t_type_mq,
                     'has_origin_charges': has_origin_charges,
                     'has_freight_surcharges': has_freight_surcharges,
                     'has_dest_charges': has_dest_charges
@@ -798,86 +851,9 @@ def api_my_quotes():
         print(f"Error fetching from Quotations API: {e}")
         
     if not api_success:
-        # Fallback to local sqlite
-        pagination = Booking.query.filter(
-            Booking.user_id == current_user.id,
-            or_(Booking.status == 'Saved Quote', Booking.status == 'Booked')
-        ).order_by(Booking.created_at.desc()).paginate(page=page, per_page=per_page, error_out=False)
-        
-        quote_data = []
-        now = datetime.utcnow()
-        for q in pagination.items:
-            valid_until_dt = q.created_at + timedelta(days=30)
-            valid_until = valid_until_dt.strftime('%Y-%m-%d')
-            valid_from = q.created_at.strftime('%Y-%m-%d')
-            if q.status == 'Booked':
-                computed_status = 'Booked'
-            elif valid_until_dt < now:
-                computed_status = 'Expired'
-            elif (valid_until_dt - now).days <= 2:
-                computed_status = 'Expiring Soon'
-            else:
-                computed_status = 'Active'
-                
-            c_vol = float(q.volume or 0.0)
-            c_weight = sum(float(ci.weight_kg or 0.0) for ci in q.cargo_items) if q.cargo_items else 0.0
-            total_colli = sum(int(ci.quantity or 0) for ci in q.cargo_items) if q.cargo_items else 0
-            pkg_parts = [f"{ci.quantity} x {ci.package_type or 'Pkg'}" for ci in q.cargo_items if ci.quantity] if q.cargo_items else []
-            c_packages = ", ".join(pkg_parts) if pkg_parts else (f"{total_colli} pkgs" if total_colli > 0 else "")
-            c_desc = q.cargo_items[0].description if q.cargo_items else ""
-
-            # Charge inclusion determination for local quote record
-            fb_traffic = (getattr(q, 'traffic_type', None) or 'EX').upper()
-            if fb_traffic == 'IM':
-                fb_origin = False
-                fb_freight = True
-                fb_dest = True
-            else:
-                fb_origin = True
-                fb_freight = True
-                fb_dest = False
-
-            q_num = q.api_booking_ref or f"Local-{q.id}"
-            quote_data.append({
-                'id': q.id,
-                'quotenumber': q_num,
-                'quote_number': q_num,
-                'porlocation': getattr(q, 'por_location', '') or '',
-                'pollocation': q.origin or '',
-                'dellocation': getattr(q, 'del_location', '') or '',
-                'podlocation': q.destination or '',
-                'origin': q.origin,
-                'destination': q.destination,
-                'total_cost': float(q.total_cost or 0.0),
-                'totalAmount': round(float(q.total_cost or 0.0), 2),
-                'total_amount': round(float(q.total_cost or 0.0), 2),
-                'totalcolli': total_colli,
-                'total_colli': total_colli,
-                'totalweight': round(c_weight, 2),
-                'total_weight': round(c_weight, 2),
-                'totalVolume': round(c_vol, 2),
-                'total_volume': round(c_vol, 2),
-                'validFrom': valid_from,
-                'valid_from': valid_from,
-                'validUntil': valid_until,
-                'valid_until': valid_until,
-                'currency': getattr(q, 'currency', 'USD') or 'USD',
-                'selected_nvocc': q.selected_nvocc or 'Local Quote',
-                'service_type': q.service_type,
-                'service_name': getattr(q, 'service_name', None) or 'Direct Service',
-                'api_booking_ref': q_num,
-                'created_at': q.created_at.strftime('%d %b %Y'),
-                'status': q.status,
-                'computed_status': computed_status,
-                'volume': f"{c_vol:.2f}" if c_vol > 0 else "",
-                'weight': f"{c_weight:.2f}" if c_weight > 0 else "",
-                'packages': c_packages,
-                'commodity': c_desc,
-                'has_origin_charges': fb_origin,
-                'has_freight_surcharges': fb_freight,
-                'has_dest_charges': fb_dest
-            })
-        total_count = pagination.total
+        # No local fallback: showing local records with invented validity, carrier,
+        # currency and charge flags would misrepresent the ERP quotation.
+        return jsonify({'status': 'error', 'message': 'Could not retrieve quotations from the ERP. Please try again.'}), 502
 
     return jsonify({
         'quotes': quote_data,
@@ -970,9 +946,7 @@ def save_quote():
 
                     new_id = header_data.get('quotationId')
                     if new_id:
-                        p1 = header_data.get('quoPrefix1', 'QUO')
-                        p2 = header_data.get('quoPrefix2', '2026')
-                        quote_number = f"{p1}-{p2}-{new_id}"
+                        quote_number = _quote_number_from_header(header_data)
                         # Update the session with the new real quote ID
                         query['quote_id'] = quote_number
                         query['api_quotation_id'] = new_id
@@ -1062,7 +1036,7 @@ def api_quote_breakdown(quote_id):
     quote_number = quote.api_booking_ref if (quote and quote.api_booking_ref) else ref
         
     breakdown = []
-    currency = 'USD'
+    currency = ''
     total_cost = 0.0
 
     # 1. First check in-memory cache
@@ -1072,7 +1046,7 @@ def api_quote_breakdown(quote_id):
         tariff = det.get('tariff', det)
         if isinstance(tariff, dict):
             breakdown = tariff.get('lines') or []
-            currency = tariff.get('quotationCurrency') or det.get('header', {}).get('currency', 'USD')
+            currency = tariff.get('quotationCurrency') or det.get('header', {}).get('currency') or ''
             total_cost = float(det.get('totalAmount') or det.get('header', {}).get('totalAmount') or 0.0)
 
     if not breakdown and quote_number:
@@ -1082,8 +1056,6 @@ def api_quote_breakdown(quote_id):
         params = {'accountId': customer_id} if customer_id else {}
         
         candidates = [quote_number]
-        if quote_number.isdigit():
-            candidates.extend([f"QUO-2026-{quote_number}", f"26-TDR-{quote_number}"])
             
         for cand in candidates:
             try:
@@ -1094,7 +1066,7 @@ def api_quote_breakdown(quote_id):
                     tariff = data.get('tariff', data)
                     if isinstance(tariff, dict):
                         breakdown = tariff.get('lines') or []
-                        currency = tariff.get('quotationCurrency') or data.get('header', {}).get('currency', 'USD')
+                        currency = tariff.get('quotationCurrency') or data.get('header', {}).get('currency') or ''
                         total_cost = float(data.get('totalAmount') or data.get('header', {}).get('totalAmount') or 0.0)
                     if data:
                         cache[cand] = data
@@ -1122,12 +1094,12 @@ def api_quote_breakdown(quote_id):
                         tariff = data.get('tariff', data)
                         if isinstance(tariff, dict):
                             breakdown = tariff.get('lines') or []
-                            currency = tariff.get('quotationCurrency') or header.get('currency', 'USD')
+                            currency = tariff.get('quotationCurrency') or (header.get('currency') or '')
                     elif quote_number and (quote_number == quo_id or str(header.get('quotationId')) in quote_number):
                         tariff = data.get('tariff', data)
                         if isinstance(tariff, dict):
                             breakdown = tariff.get('lines') or []
-                            currency = tariff.get('quotationCurrency') or header.get('currency', 'USD')
+                            currency = tariff.get('quotationCurrency') or (header.get('currency') or '')
         except Exception:
             pass
 
@@ -1153,8 +1125,6 @@ def api_quote_details(quote_id):
     params = {'accountId': customer_id} if customer_id else {}
     
     candidates = [ref]
-    if ref.isdigit():
-        candidates.extend([f"QUO-2026-{ref}", f"26-TDR-{ref}"])
         
     api_quote = None
     for cand in candidates:
@@ -1183,7 +1153,7 @@ def api_quote_details(quote_id):
         for c in commodities:
             cargo.append({
                 'pieces': c.get('nrPackages', 1),
-                'packageType': c.get('packageCode') or c.get('packageTypeDescription') or 'BX',
+                'packageType': c.get('packageCode') or c.get('packageTypeDescription') or '',
                 'goodsType': 'HAZARDOUS' if c.get('isHazardous') else 'GENERAL',
                 'weight': float(c.get('weight') or 0.0),
                 'volume': float(c.get('volume') or 0.0),
@@ -1196,7 +1166,7 @@ def api_quote_details(quote_id):
         for item in local_booking.cargo_items:
             cargo.append({
                 'pieces': item.quantity or 1,
-                'packageType': item.package_type or 'BX',
+                'packageType': item.package_type or '',
                 'goodsType': 'HAZARDOUS' if item.is_imo else 'GENERAL',
                 'weight': float(item.weight_kg or 0.0),
                 'volume': float(item.volume_cbm or 0.0),
@@ -1217,8 +1187,8 @@ def api_quote_details(quote_id):
         'destination': dest_loc,
         'origin_country': org_country,
         'destination_country': dest_country,
-        'service_type': 'LCL' if 'LCL' in str(header.get('freightTransportType') or (local_booking.service_type if local_booking else '')).upper() else 'FCL',
-        'incoterm': header.get('incoTerm') or header.get('incoterm') or (local_booking.incoterm if local_booking else 'FOB'),
+        'service_type': _service_type_label(header.get('freightTransportType') or (local_booking.service_type if local_booking else '')),
+        'incoterm': header.get('incoTerm') or header.get('incoterm') or (local_booking.incoterm if local_booking else '') or '',
         'cargo_ready_date': str(header.get('validFrom') or '')[:10] or (local_booking.cargo_ready_date.strftime('%Y-%m-%d') if (local_booking and local_booking.cargo_ready_date) else ''),
         'cargo': cargo
     }
@@ -1301,7 +1271,7 @@ def email_quote(quote_id):
 
         from app.services.customer_settings import effective_settings
         settings_data = effective_settings(current_user)
-        co_name = getattr(settings_data, 'company_name', None) or 'Fast Transit Line'
+        co_name = getattr(settings_data, 'company_name', None) or ''
 
         html = f"""
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 620px; margin: auto; padding: 28px; color: #1e293b; background: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0;">
@@ -1450,8 +1420,6 @@ def download_pdf(quote_id=None):
         params = {'accountId': customer_id} if customer_id else {}
         
         candidates = [quote_number]
-        if quote_number.isdigit():
-            candidates.extend([f"QUO-2026-{quote_number}", f"26-TDR-{quote_number}"])
             
         for cand in candidates:
             try:
@@ -1576,13 +1544,13 @@ def download_pdf(quote_id=None):
             return font_map.get(font_name, uri)
         return uri
 
-    quotation_currency = (tariff.get('quotationCurrency') if isinstance(tariff, dict) else None) or header.get('currency') or getattr(quote, 'currency', None) or 'USD'
+    quotation_currency = (tariff.get('quotationCurrency') if isinstance(tariff, dict) else None) or header.get('currency') or getattr(quote, 'currency', None) or ''
     quotation_currency = quotation_currency.strip().upper()
 
-    # Extract dynamic Rate of Exchange (ROE) and target currency from API payload
+    # Rate of Exchange (ROE) and its currency come only from the ERP payload; nothing is assumed
     exchange_rate_val = None
-    from_curr = quotation_currency or 'EUR'
-    to_curr = 'USD' if from_curr == 'EUR' else 'EUR'
+    from_curr = quotation_currency
+    to_curr = None
 
     if header.get('roe1') and float(header.get('roe1')) > 0:
         exchange_rate_val = float(header.get('roe1'))
@@ -1607,8 +1575,6 @@ def download_pdf(quote_id=None):
                 exchange_rate_val = r
                 break
 
-    if not exchange_rate_val:
-        exchange_rate_val = 2.0  # default fallback
 
     # Total packages, weight, volume
     total_packages = sum(int(c.get('nrPackages') or 1) for c in commodities) if commodities else (getattr(quote, 'packages', None) or 1)
@@ -1637,7 +1603,7 @@ def download_pdf(quote_id=None):
         aname = (item.get('articleName') or '').strip()
         cg = (item.get('articleCostGroup') or '').strip().upper()
         calc = (item.get('calcCode') or item.get('calcCodeBase') or '').strip().upper()
-        calc_code_display = 'W/M' if calc in ['MTQ', 'KGM', 'W/M'] else 'LUMPSUM'
+        calc_code_display = 'W/M' if calc in ['MTQ', 'KGM', 'W/M'] else ('LUMPSUM' if calc == 'ACT' else calc)
         
         raw_qty = item.get('appliedQty')
         if raw_qty is not None and float(raw_qty) > 0:
@@ -1647,19 +1613,11 @@ def download_pdf(quote_id=None):
             qty_val = chargeable if calc_code_display == 'W/M' and chargeable > 0 else 1.0
             
         rate_val = float(item.get('appliedRate') if item.get('appliedRate') is not None else (item.get('price') or item.get('amount') or 0.0))
+        # Minimum only as given by the ERP; never derived or hardcoded
         min_val = None
         if item.get('minimum') is not None:
             try: min_val = float(item['minimum'])
             except: min_val = None
-        elif calc_code_display == 'LUMPSUM':
-            min_val = rate_val
-        elif calc_code_display == 'W/M':
-            if 'OCEAN FREIGHT' in aname.upper():
-                min_val = 12.0
-            elif any(k in aname.upper() for k in ['EMERGENCY', 'CONGESTION', 'ECS']):
-                min_val = None
-            else:
-                min_val = rate_val
                 
         amt_val = float(item.get('amount') if item.get('amount') is not None else (rate_val * qty_val))
         
@@ -1680,6 +1638,7 @@ def download_pdf(quote_id=None):
 
     currency_groups = []
     grand_total = 0.0
+    missing_roe = False
 
     for c in sorted_currs:
         lines = groups_map[c]
@@ -1692,6 +1651,9 @@ def download_pdf(quote_id=None):
         if c != quotation_currency and exchange_rate_val:
             converted_amount = round(subtotal * exchange_rate_val, 2)
             grand_total += converted_amount
+        elif c != quotation_currency:
+            # No ERP exchange rate: amounts in another currency cannot be added to the total
+            missing_roe = True
         else:
             grand_total += subtotal
             
@@ -1702,12 +1664,14 @@ def download_pdf(quote_id=None):
             'converted_amount': converted_amount
         })
 
-    if not grand_total and getattr(quote, 'total_cost', None):
+    if missing_roe:
+        grand_total = None  # shown as blank rather than a total that mixes currencies
+    elif not grand_total and getattr(quote, 'total_cost', None):
         grand_total = float(quote.total_cost)
 
-    # Rate of Exchange string: base converted currency = 1, quotation currency = rate (e.g. EUR = 1, USD = 2,00)
-    source_curr = sorted_currs[0] if (sorted_currs and sorted_currs[0] != quotation_currency) else (from_curr if from_curr != quotation_currency else 'EUR')
-    roe_text = f"{source_curr} = 1, {quotation_currency} = {fmt_num(exchange_rate_val, 2)}"
+    # Rate of Exchange string, only when the ERP supplied a rate and there is a second currency
+    source_curr = next((c for c in sorted_currs if c != quotation_currency), None) or (to_curr if to_curr and to_curr != quotation_currency else None)
+    roe_text = f"{source_curr} = 1, {quotation_currency} = {fmt_num(exchange_rate_val, 2)}" if (exchange_rate_val and source_curr and quotation_currency) else ''
 
     from app import get_cached_system_settings
     settings_data = get_cached_system_settings(current_user)
@@ -1720,19 +1684,20 @@ def download_pdf(quote_id=None):
     if not os.path.exists(logo_abs_path):
         logo_abs_path = os.path.join(current_app.root_path, 'static', 'img', 'logo.png')
 
-    sys_company_name = settings_data.get('company_name', 'FAST TRANSIT LINE')
-    raw_company_phone = settings_data.get('company_phone') or '+32 (0)3 5419676'
-    company_address_raw = settings_data.get('company_address', 'SCHOUWKENSSTRAAT 1\n2030 ANTWERPEN\nBELGIUM')
+    sys_company_name = settings_data.get('company_name') or ''
+    raw_company_phone = settings_data.get('company_phone') or ''
+    company_address_raw = settings_data.get('company_address') or ''
     address_lines = [l.strip() for l in company_address_raw.replace('\r', '').split('\n') if l.strip()]
     if len(address_lines) == 1 and ',' in address_lines[0]:
         address_lines = [l.strip() for l in address_lines[0].split(',') if l.strip()]
 
-    phone_line = raw_company_phone if raw_company_phone.upper().startswith('PHONE:') else f"PHONE: {raw_company_phone}"
-    full_address_lines = [sys_company_name]
+    full_address_lines = [sys_company_name] if sys_company_name else []
     for al in address_lines:
         if al.upper() != sys_company_name.upper() and not al.upper().startswith('PHONE:'):
             full_address_lines.append(al)
-    full_address_lines.append(phone_line)
+    if raw_company_phone:
+        phone_line = raw_company_phone if raw_company_phone.upper().startswith('PHONE:') else f"PHONE: {raw_company_phone}"
+        full_address_lines.append(phone_line)
 
     company_name = (header.get('customerName') or header.get('companyName') or 
                     (current_user.company.name if (hasattr(current_user, 'company') and current_user.company) else None) or 
@@ -1851,7 +1816,13 @@ def rates():
             return redirect(url_for('customer.rates'))
 
         # Build API Payload
-        traffic_type = request.form.get("traffic_type") or "EX"
+        traffic_type = (request.form.get("traffic_type") or "").strip().upper()
+        if traffic_type not in ("EX", "IM"):
+            msg = "Traffic type is required. Please select Export or Import before submitting."
+            if request.is_json:
+                return jsonify({'success': False, 'message': msg}), 400
+            flash(msg, "danger")
+            return redirect(url_for('customer.rates'))
         
         valid_from = request.form.get("cargo_ready_date", "")
         if not valid_from:
@@ -1911,7 +1882,6 @@ def rates():
             "cargoClassification": "1",
             "incoterm": incoterm_val,
             "validOn": valid_from,
-            "currency": request.form.get("currency", "USD"),
             "paymentMethod": "NS", # API currently only supports 'NS' and throws 500 on prepaid/collect
             "specialInstructions": request.form.get("special_instructions", ""),
             "route": {
@@ -1935,6 +1905,9 @@ def rates():
             "cargo": [],
             "valueAddedServices": vas_list
         }
+
+        # The ERP requires Currency on the quotation request; USD is the agreed fixed value here
+        payload["currency"] = "USD"
 
         if service_type == 'LCL':
             item_qtys = request.form.getlist('item_qty[]')
@@ -2141,7 +2114,7 @@ def rates():
                     is_haz = getattr(item, 'is_imo', False) or getattr(item, 'is_hazardous', False) or bool(imo_un)
                     cargo_items.append({
                         'pieces': getattr(item, 'quantity', 1) or getattr(item, 'pieces', 1) or 1,
-                        'type': getattr(item, 'package_type', 'PX') or 'PX',
+                        'type': getattr(item, 'package_type', '') or '',
                         'length': getattr(item, 'length', '') or '',
                         'width': getattr(item, 'width', '') or '',
                         'height': getattr(item, 'height', '') or '',
@@ -2156,7 +2129,7 @@ def rates():
                 # Fallback if no individual items exist
                 cargo_items.append({
                     'pieces': getattr(quote, 'pieces', getattr(quote, 'quantity', 1)) or 1,
-                    'type': 'PX',
+                    'type': '',
                     'length': '', 'width': '', 'height': '',
                     'weight': getattr(quote, 'weight', getattr(quote, 'total_weight', 0)),
                     'volume': getattr(quote, 'volume', getattr(quote, 'total_volume', 0)),
@@ -2176,7 +2149,7 @@ def rates():
                 'service': quote.service_type or 'LCL',
                 'transport_mode': getattr(quote, 'transport_mode', 'ocean') or 'ocean',
                 'movement_type': getattr(quote, 'movement_type', 'PORT_TO_PORT') or 'PORT_TO_PORT',
-                'traffic_type': getattr(quote, 'traffic_type', 'EX') or 'EX',
+                'traffic_type': getattr(quote, 'traffic_type', '') or '',
                 'incoterm': getattr(quote, 'incoterm', '') or '',
                 'freight_terms': getattr(quote, 'freight_terms', '') or '',
                 'cargo_ready_date': quote.created_at.strftime('%Y-%m-%d') if quote.created_at else '',
@@ -2192,8 +2165,6 @@ def rates():
             params = {'accountId': customer_id} if customer_id else {}
             
             candidates = [quote_number]
-            if quote_number.isdigit():
-                candidates.extend([f"QUO-2026-{quote_number}", f"26-TDR-{quote_number}"])
                 
             header = {}
             commodities = []
@@ -2231,7 +2202,7 @@ def rates():
                     
                     cargo_items.append({
                         'pieces': c.get('nrPackages') or c.get('pieceCount') or c.get('quantity') or 1,
-                        'type': c.get('packageCode') or c.get('packageTypeDescription') or 'PX',
+                        'type': c.get('packageCode') or c.get('packageTypeDescription') or '',
                         'length': dims.get('length') or c.get('length') or '',
                         'width': dims.get('width') or c.get('width') or '',
                         'height': dims.get('height') or c.get('height') or '',
@@ -2245,7 +2216,7 @@ def rates():
                 if not cargo_items:
                     cargo_items.append({
                         'pieces': header.get('totalPackages') or header.get('totalPieces') or 1,
-                        'type': 'PX',
+                        'type': '',
                         'length': '', 'width': '', 'height': '',
                         'weight': header.get('totalWeight') or header.get('weight') or '',
                         'volume': header.get('totalVolume') or header.get('volume') or '',
@@ -2269,8 +2240,8 @@ def rates():
                     'service': 'FCL' if header.get('freightTransportType') == 'FCL' else 'LCL',
                     'transport_mode': 'air' if str(header.get('freightTransportMode')) == '20' else 'ocean',
                     'movement_type': 'PORT_TO_PORT',
-                    'traffic_type': header.get('trafficType') or 'EX',
-                    'incoterm': header.get('incoTerm') or 'CFR',
+                    'traffic_type': header.get('trafficType') or '',
+                    'incoterm': header.get('incoTerm') or header.get('incoterm') or '',
                     'freight_terms': f_terms,
                     'cargo_ready_date': (header.get('validFrom') or '')[:10],
                     'cargoItems': cargo_items,
@@ -2311,7 +2282,7 @@ def rates():
                     is_haz = ci.get('isHazardous') or ci.get('is_imo') or bool(imo_un)
                     c_items.append({
                         'pieces': ci.get('pieceCount') or ci.get('pieces') or ci.get('quantity') or ci.get('nrPackages') or 1,
-                        'type': ci.get('packageType') or ci.get('type') or ci.get('packageCode') or 'PX',
+                        'type': ci.get('packageType') or ci.get('type') or ci.get('packageCode') or '',
                         'length': dims.get('length') or ci.get('length') or '',
                         'width': dims.get('width') or ci.get('width') or '',
                         'height': dims.get('height') or ci.get('height') or '',
@@ -2337,7 +2308,7 @@ def rates():
                 'cargo_ready_date': sq.get('cargo_ready_date') or '',
                 'cargoItems': c_items,
                 'totalVolume': sq.get('volume') or 0,
-                'traffic_type': sq.get('traffic_type') or 'EX',
+                'traffic_type': sq.get('traffic_type') or '',
                 'incoterm': sq.get('incoterm') or '',
                 'freight_terms': sq.get('freight_terms') or '',
                 'customer_reference': sq.get('customer_reference') or '',
@@ -2382,14 +2353,7 @@ def api_lookups():
         incoterms = [i.to_dict() for i in incoterms_api] if incoterms_api else []
         
         package_api = get_code_list('packagecode')
-        package_types = [pt.to_dict() for pt in package_api] if package_api else [
-            {'code': 'PX', 'name': 'Pallet'},
-            {'code': 'BX', 'name': 'Box'},
-            {'code': 'CR', 'name': 'Crate'},
-            {'code': 'DR', 'name': 'Drum'},
-            {'code': 'BG', 'name': 'Bag'},
-            {'code': 'ZR', 'name': 'IBC'}
-        ]
+        package_types = [pt.to_dict() for pt in package_api] if package_api else []
         
         container_api = get_code_list('freighttransporttype')
         container_types = [ct.to_dict() for ct in container_api] if container_api else []
@@ -2402,14 +2366,7 @@ def api_lookups():
     except Exception as ex:
         print("Error fetching lookup lists:", ex)
         incoterms = []
-        package_types = [
-            {'code': 'PX', 'name': 'Pallet'},
-            {'code': 'BX', 'name': 'Box'},
-            {'code': 'CR', 'name': 'Crate'},
-            {'code': 'DR', 'name': 'Drum'},
-            {'code': 'BG', 'name': 'Bag'},
-            {'code': 'ZR', 'name': 'IBC'}
-        ]
+        package_types = []
         container_types = []
         vas_types = []
         weight_uom = [{'code': 'kg', 'name': 'Kilograms (kg)'}, {'code': 'lbs', 'name': 'Pounds (lbs)'}]
@@ -2700,9 +2657,8 @@ def new_booking():
         if branch_id is None:
             raise _NoBranchMappedError(_NO_BRANCH_MSG)
 
-        traffic_type = "EX"
-        
-        tl_url = f'{erp_base_url()}/api/Ports/TransportLanes?branchId={branch_id}&trafficType={traffic_type}'
+        # All lanes of the branch, export and import; no traffic type is assumed
+        tl_url = f'{erp_base_url()}/api/Ports/TransportLanes?branchId={branch_id}'
         tl_resp = requests.get(tl_url, headers=headers, timeout=5)
         if tl_resp.status_code == 200:
             lanes = tl_resp.json()
@@ -2881,14 +2837,11 @@ def rate_results():
                     or header.get('currency')
                     or data.get('currency')
                     or (data.get('quotation', {}).get('header', {}).get('currency') if isinstance(data.get('quotation'), dict) else None)
-                    or 'USD'
+                    or ''
                 )
                 
                 is_lcl = query.get('service_type', '') in ['Less than a container load', 'LCL']
-                branch_name = 'Fast Transitline Antwerp'
-                carrier_name = branch_name if is_lcl else (sailing.get('linerName') or 'Standard Carrier')
-                nvocc_name = carrier_name
-                
+
                 # Fetch Schedules for Next Closing & Modal & Transit Days
                 pol_locode = ""
                 m_pol = re.search(r'\(([^)]+)\)$', query.get('origin', '').strip())
@@ -2948,27 +2901,7 @@ def rate_results():
                             except Exception:
                                 pass
 
-                # Fallback to local DB rate transit days if still 0
-                if transit_days <= 0:
-                    try:
-                        db_rate = Rate.query.filter(
-                            Rate.origin.ilike(f"%{pol_locode}%"),
-                            Rate.destination.ilike(f"%{pod_locode}%")
-                        ).first()
-                        if not db_rate:
-                            o_clean = query.get('origin', '').split('(')[0].strip()
-                            d_clean = query.get('destination', '').split('(')[0].strip()
-                            if o_clean and d_clean:
-                                db_rate = Rate.query.filter(
-                                    Rate.origin.ilike(f"%{o_clean}%"),
-                                    Rate.destination.ilike(f"%{d_clean}%")
-                                ).first()
-                        if db_rate and db_rate.transit_days and db_rate.transit_days > 0:
-                            transit_days = db_rate.transit_days
-                    except Exception:
-                        pass
-
-                # Only keep transit days if found from real schedules or DB rate
+                # Only keep transit days if found from the ERP quotation or schedules
                 if transit_days <= 0:
                     transit_days = None
 
@@ -3014,13 +2947,17 @@ def rate_results():
                 if not branch_name:
                     branch_name = '—'
                 
-                carrier_name = 'LCL Direct Consolidation' if is_lcl else 'FCL Ocean Service'
+                # Only show a carrier/vessel when the ERP returns one; no fixed label
+                carrier_name = sailing.get('linerName') or ''
                 if schedules and len(schedules) > 0 and schedules[0].get('vessel'):
                     carrier_name = f"{schedules[0].get('vessel')} ({schedules[0].get('voyage') or 'Direct'})"
                 nvocc_name = branch_name
                 
                 # Check dynamic charge cost groups from API tariff lines
-                t_type = (query.get('traffic_type') or header.get('trafficType') or 'EX').upper()
+                # No default traffic type: origin/destination split is only computed when EX or IM is known
+                t_type = (query.get('traffic_type') or header.get('trafficType') or '').upper()
+                has_origin_charges = None
+                has_destination_charges = None
                 if t_type == 'IM':
                     # For Import, European local charges (LC) are Destination Charges
                     has_origin_charges = any((l.get('articleCostGroup') or '').upper() in ['OLC'] for l in lines)
@@ -3029,7 +2966,7 @@ def rate_results():
                         or l.get('isLocalCharge') is True
                         for l in lines
                     )
-                else:
+                elif t_type == 'EX':
                     # For Export, European local charges (LC) are Origin Charges
                     has_origin_charges = any(
                         (l.get('articleCostGroup') or '').upper() in ['LC', 'OLC']
@@ -3089,6 +3026,7 @@ def rate_results():
                     'ui_tag': 'Official API Quote',
                     'next_closing': next_closing,
                     'schedules': schedules,
+                    'traffic_type': t_type,
                     'has_origin_charges': has_origin_charges,
                     'has_freight_charges': has_freight_charges,
                     'has_destination_charges': has_destination_charges,
@@ -3415,13 +3353,6 @@ class ApiBookingItem:
         self.uuid = self.bookingref
         self.via_port = ''
         
-        PKG_MAP = {
-            'BX': 'Box', 'PX': 'Pallet', 'CR': 'Crate', 'DR': 'Drum', 'BG': 'Bag',
-            'ZR': 'IBC', 'CT': 'Carton', 'CTN': 'Carton', 'CS': 'Case', 'CL': 'Colis',
-            'SK': 'Skid', 'RL': 'Roll', '20CN': "20' Container", '40CN': "40' Container",
-            'PALLET': 'Pallet', 'PALLETS': 'Pallet', 'PACKAGES': 'Package', 'PACKAGE': 'Package',
-            'BUNDLES': 'Bundle', 'BUNDLE': 'Bundle', 'BAGS': 'Bag', 'BAG': 'Bag'
-        }
         
         # Commodities & Cargo items directly from API
         self.cargo_items = []
@@ -3433,7 +3364,7 @@ class ApiBookingItem:
         for com in raw_commodities:
             p_desc = com.get('packageTypeDescription') or ''
             p_code = com.get('packageCode') or ''
-            p_label = p_desc or PKG_MAP.get(str(p_code).upper().strip(), str(p_code))
+            p_label = p_desc or _package_label(p_code)
             n_pkg = com.get('nrPackages')
             if n_pkg is not None and p_label:
                 pkg_parts.append(f"{n_pkg} x {p_label}")
@@ -3815,9 +3746,7 @@ def export_quotes_excel():
         tariff = q_item.get('tariff', {}) or {}
         
         quote_id = header.get('quotationId')
-        prefix1 = header.get('quoPrefix1', 'QUO')
-        prefix2 = header.get('quoPrefix2', '2026')
-        quote_num = header.get('quoteNumber') or header.get('quotationNo') or f"{prefix1}-{prefix2}-{quote_id}"
+        quote_num = _quote_number_from_header(header)
         
         routing = header.get('routing', header.get('route', {})) or {}
         por = routing.get('porLocation') or header.get('porLocation') or ''

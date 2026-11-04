@@ -293,11 +293,15 @@
                     <div class="offer-badge-row" style="display:flex; align-items:center; flex-wrap:wrap; gap:0.5rem; justify-content:space-between;">
                         <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center;">
                             <div class="info-pill clickable" data-ref="${refCode}" onclick="copyRef(this)">📌 Ref: <span class="ref-code">${refCode}</span> <span class="copy-icon">⧉</span></div>
-                            ${(q.packages || q.weight || q.volume) ? `
-                            <div class="info-pill">
-                                📦 ${q.packages || (q.totalcolli ? q.totalcolli + ' pkgs' : '0')} &middot; ${q.weight || (q.totalweight ? q.totalweight + ' kg' : '0')} &middot; ${q.volume || (q.totalVolume ? q.totalVolume + ' m³' : '0')}
-                            </div>
-                            ` : ''}
+                            ${(() => {
+                                // Packages · weight · volume as before, filled with the ERP values;
+                                // a value the ERP did not return shows as — instead of 0
+                                const pkgs = q.packages || (Number(q.totalcolli) > 0 ? `${q.totalcolli} pkgs` : '');
+                                const wt = q.weight || (Number(q.totalweight) > 0 ? q.totalweight : '');
+                                const vol = q.volume || (Number(q.totalVolume) > 0 ? q.totalVolume : '');
+                                if (!pkgs && !wt && !vol) return '';
+                                return `<div class="info-pill">📦 ${pkgs || '—'} &middot; ${wt ? wt + ' kg' : '—'} &middot; ${vol ? vol + ' m³' : '—'}</div>`;
+                            })()}
                         </div>
                         ${statusBadge}
                     </div>
@@ -327,15 +331,15 @@
                                 ${q.freight_terms ? `<span class="meta-pill direct">💳 ${q.freight_terms}</span>` : ''}
                             </div>
                             <div class="charges-row">
-                                ${q.traffic_type === 'IM' ? `
+                                ${q.has_freight_surcharges === null || q.has_freight_surcharges === undefined ? '' : (q.traffic_type === 'IM' ? `
                                     <span class="charge-pill ${q.has_dest_charges ? 'included' : 'excluded'}"><span class="dot"></span>Destination Charges</span>
-                                    <span class="charge-pill ${q.has_freight_surcharges !== false ? 'included' : 'excluded'}"><span class="dot"></span>Freight &amp; Surcharges</span>
+                                    <span class="charge-pill ${q.has_freight_surcharges ? 'included' : 'excluded'}"><span class="dot"></span>Freight &amp; Surcharges</span>
                                     ${q.has_origin_charges ? `<span class="charge-pill included"><span class="dot"></span>Origin Charges</span>` : ''}
                                 ` : `
-                                    <span class="charge-pill ${q.has_origin_charges !== false ? 'included' : 'excluded'}"><span class="dot"></span>Origin Charges</span>
-                                    <span class="charge-pill ${q.has_freight_surcharges !== false ? 'included' : 'excluded'}"><span class="dot"></span>Freight &amp; Surcharges</span>
+                                    <span class="charge-pill ${q.has_origin_charges ? 'included' : 'excluded'}"><span class="dot"></span>Origin Charges</span>
+                                    <span class="charge-pill ${q.has_freight_surcharges ? 'included' : 'excluded'}"><span class="dot"></span>Freight &amp; Surcharges</span>
                                     ${q.has_dest_charges ? `<span class="charge-pill included"><span class="dot"></span>Destination Charges</span>` : ''}
-                                `}
+                                `)}
                             </div>
                         </div>
                         
@@ -683,10 +687,10 @@
                             data.breakdown.forEach(line => {
                                 const chargeCode = line.articleCode || line.chargeCode || line.id || 'N/A';
                                 const description = (line.articleName || line.chargeName || line.description || 'Standard Charge').toUpperCase();
-                                const rawCalc = line.calcCode || line.calcCodeBase || line.unitCode || 'W/M';
+                                const rawCalc = line.calcCode || line.calcCodeBase || line.unitCode || '';
                                 const unitCode = (rawCalc === 'MTQ' || rawCalc === 'KGM') ? 'W/M' : (rawCalc === 'ACT' ? 'LUMPSUM' : rawCalc);
                                 const qty = line.appliedQty !== undefined ? line.appliedQty : (line.quantity || 1);
-                                const curr = line.currency || 'USD';
+                                const curr = line.currency || data.currency || '';
                                 const rate = line.appliedRate !== undefined ? line.appliedRate : line.amount;
                                 const amt = parseFloat(rate).toFixed(2);
                                 
@@ -696,8 +700,8 @@
                                     <td><span class="base-cell">${unitCode}</span></td>
                                     <td class="num">${qty}</td>
                                     <td class="num">${curr} ${amt}</td>
-                                    <td class="num fx-cell">1 ${curr} = 1.0000 USD</td>
-                                    <td class="num final-cell">USD ${amt}</td>
+                                    <td class="num fx-cell">${fxCell(line, curr)}</td>
+                                    <td class="num final-cell">${finalCell(line, curr, amt)}</td>
                                 </tr>`;
                             });
 
@@ -730,6 +734,21 @@
         }
     }
 
+    // Exchange rate and final amount come only from the ERP line (exchangeRate, invoiceCurrency,
+    // invoiceCurrencyAmount); nothing is assumed when the ERP does not send them.
+    function fxCell(line, curr) {
+        if (line.exchangeRate && Number(line.exchangeRate) !== 1 && line.invoiceCurrency) {
+            return `1 ${curr} = ${Number(line.exchangeRate).toFixed(4)} ${line.invoiceCurrency}`;
+        }
+        return '—';
+    }
+    function finalCell(line, curr, amt) {
+        if (line.invoiceCurrency && line.invoiceCurrencyAmount !== undefined && line.invoiceCurrencyAmount !== null) {
+            return `${line.invoiceCurrency} ${Number(line.invoiceCurrencyAmount).toFixed(2)}`;
+        }
+        return `${curr} ${amt}`.trim();
+    }
+
     function toggleTableQuoteBreakdown(quoteId, evt) {
         if (evt) {
             const target = evt.target;
@@ -758,11 +777,11 @@
                         if (data.breakdown && data.breakdown.length > 0) {
                             let rows = '';
                             let totalAmt = 0;
-                            let currency = data.currency || 'USD';
+                            let currency = data.currency || '';
                             data.breakdown.forEach(line => {
                                 const chargeCode = line.articleCode || line.chargeCode || line.id || 'N/A';
                                 const description = (line.articleName || line.chargeName || line.description || 'Standard Charge').toUpperCase();
-                                const rawCalc = line.calcCode || line.calcCodeBase || line.unitCode || 'W/M';
+                                const rawCalc = line.calcCode || line.calcCodeBase || line.unitCode || '';
                                 const unitCode = (rawCalc === 'MTQ' || rawCalc === 'KGM') ? 'W/M' : (rawCalc === 'ACT' ? 'LUMPSUM' : rawCalc);
                                 const qty = line.appliedQty !== undefined && line.appliedQty !== null ? line.appliedQty : (line.quantity || 1);
                                 const curr = line.currency || currency;
@@ -778,8 +797,8 @@
                                     <td><span class="base-cell">${unitCode}</span></td>
                                     <td class="num">${qty}</td>
                                     <td class="num">${curr} ${rateFormatted}</td>
-                                    <td class="num fx-cell">1 ${curr} = 1.0000 USD</td>
-                                    <td class="num final-cell">USD ${amtFormatted}</td>
+                                    <td class="num fx-cell">${fxCell(line, curr)}</td>
+                                    <td class="num final-cell">${finalCell(line, curr, amtFormatted)}</td>
                                 </tr>`;
                             });
 
@@ -860,15 +879,15 @@
         document.getElementById('eqAttachmentName').textContent = `Quotation_${quoteId}.pdf`;
         document.getElementById('eqPreviewRefText').textContent = quoteId;
         document.getElementById('eqPreviewRoute').textContent = (origin && dest) ? `${origin} → ${dest}` : '—';
-        document.getElementById('eqPreviewCarrier').textContent = quoteObj ? (quoteObj.selected_nvocc || quoteObj.carrier_name || 'Standard') : 'Standard';
-        document.getElementById('eqPreviewService').textContent = quoteObj ? (quoteObj.service_type || 'LCL') : 'LCL';
+        document.getElementById('eqPreviewCarrier').textContent = quoteObj ? (quoteObj.selected_nvocc || quoteObj.carrier_name || '—') : '—';
+        document.getElementById('eqPreviewService').textContent = quoteObj ? (quoteObj.service_type || '—') : '—';
         
         let vol = quoteObj ? (quoteObj.volume || quoteObj.totalVolume || 0) : 0;
         let wt = quoteObj ? (quoteObj.weight || quoteObj.totalweight || 0) : 0;
         document.getElementById('eqPreviewVolume').textContent = `${vol} CBM` + (wt ? ` · ${wt} KG` : '');
         
         let cost = quoteObj ? (quoteObj.totalAmount || quoteObj.total_cost || 0) : 0;
-        let curr = quoteObj ? (quoteObj.currency || 'USD') : 'USD';
+        let curr = quoteObj ? (quoteObj.currency || '') : '';
         document.getElementById('eqPreviewTotal').textContent = `$${parseFloat(cost || 0).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})} ${curr}`;
         document.getElementById('eqPreviewAttachmentLabel').textContent = `Quotation_${quoteId}.pdf`;
 
@@ -891,7 +910,7 @@
             document.getElementById('eqToInput').value = '{{ current_user.email }}';
             document.getElementById('eqCcInput').value = '';
             document.getElementById('eqBccInput').value = '';
-            document.getElementById('eqSubjectInput').value = `Quotation ${quoteId} - {{ company.name if company else "Fast Transit Line" }}`;
+            document.getElementById('eqSubjectInput').value = `Quotation ${quoteId} - {{ company.name if company else (system_company_name or '') }}`;
             document.getElementById('eqMessageInput').value = `Please find attached quotation ${quoteId} for your upcoming shipment. Let us know if you have any questions or require any adjustments.`;
             hideDraftBadge();
             updateEmailPreview();
@@ -1367,7 +1386,7 @@
                             <!-- Simulated Email Body Content -->
                             <div class="eq-preview-body p-3 bg-white border rounded-2" style="font-size: 0.8rem; max-height: 290px; overflow-y: auto;">
                                 <div style="border-bottom: 2px solid #2563eb; padding-bottom: 8px; margin-bottom: 12px;">
-                                    <div class="fw-bold fs-6 text-primary" id="eqPreviewBrandTitle">{{ company.name if company else (system_company_name or "Fast Transit Line") }}</div>
+                                    <div class="fw-bold fs-6 text-primary" id="eqPreviewBrandTitle">{{ company.name if company else (system_company_name or '') }}</div>
                                     <div class="text-muted" style="font-size: 0.68rem;">Customer Logistics Portal · Official Quotation</div>
                                 </div>
 
@@ -1411,7 +1430,7 @@
                                 </div>
 
                                 <div class="text-muted pt-2 border-top" style="font-size: 0.68rem;">
-                                    Sent by {{ current_user.name }} &middot; {{ company.name if company else (system_company_name or "Fast Transit Line") }}
+                                    Sent by {{ current_user.name }} &middot; {{ company.name if company else (system_company_name or '') }}
                                 </div>
                             </div>
                         </div>

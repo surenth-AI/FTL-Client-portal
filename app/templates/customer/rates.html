@@ -1427,11 +1427,11 @@ html[data-color-scheme='dark'] .rates-view-content {
             <!-- Transport Mode Selection (Above Steps) -->
             <div class="transport-mode-header">
                 <div class="mode-selector">
-                    <button class="mode-option active" id="oceanTabHeader" onclick="selectTransportMode('ocean')">
+                    <button type="button" class="mode-option active" id="oceanTabHeader" onclick="selectTransportMode('ocean')">
                         <span class="mode-icon-small"></span>
                         <span class="mode-text">Ocean Freight</span>
                     </button>
-                    <button class="mode-option" id="airTabHeader" onclick="selectTransportMode('air')">
+                    <button type="button" class="mode-option" id="airTabHeader" onclick="selectTransportMode('air')">
                         <span class="mode-icon-small"></span>
                         <span class="mode-text">Air Freight</span>
                     </button>
@@ -1578,11 +1578,11 @@ html[data-color-scheme='dark'] .rates-view-content {
                         <!-- Cargo Type Selection -->
                         <div class="cargo-type-section">
                             <div class="cargo-type-selector">
-                                <button class="cargo-option active" id="lclTab" onclick="selectCargoType('lcl')">
+                                <button type="button" class="cargo-option active" id="lclTab" onclick="selectCargoType('lcl')">
                                     <span class="cargo-icon-small"></span>
                                     <span class="cargo-text">Less than Container Load</span>
                                 </button>
-                                <button class="cargo-option" id="fclTab" onclick="selectCargoType('fcl')">
+                                <button type="button" class="cargo-option" id="fclTab" onclick="selectCargoType('fcl')">
                                     <span class="cargo-icon-small"></span>
                                     <span class="cargo-text">Full Container Load</span>
                                 </button>
@@ -1613,7 +1613,7 @@ html[data-color-scheme='dark'] .rates-view-content {
 
                         </div>
 
-                        <button class="btn btn-text" onclick="addCargoItem()"> Add Another Cargo Item</button>
+                        <button type="button" class="btn btn-text" onclick="addCargoItem()"> Add Another Cargo Item</button>
                     </div>
                 </div>
 
@@ -1734,7 +1734,7 @@ html[data-color-scheme='dark'] .rates-view-content {
     <div class="custom-alert-overlay" id="customAlertOverlay" onclick="closeCustomAlert()">
         <div class="custom-alert-box" onclick="event.stopPropagation()">
             <div class="custom-alert-message" id="customAlertMessage"></div>
-            <button class="custom-alert-button" onclick="closeCustomAlert()">OK</button>
+            <button type="button" class="custom-alert-button" onclick="closeCustomAlert()">OK</button>
         </div>
     </div>
 
@@ -3053,7 +3053,7 @@ async function filterLocations(locationType) {
                 <div class="dimensions-section">
                     <div class="dimensions-header">
                         <span class="dimensions-label">Dimensions <span id="${itemId}-dims-required" style="display:none; color: var(--error-red);">*</span></span>
-                        <button class="btn btn-text" onclick="addDimension('${itemId}')">+ Add Dimension</button>
+                        <button type="button" class="btn btn-text" onclick="addDimension('${itemId}')">+ Add Dimension</button>
                     </div>
                     <div id="${itemId}-dimensions">
                         <!-- Dimensions will be added here -->
@@ -3222,13 +3222,13 @@ async function filterLocations(locationType) {
                 <div class="dimension-input-small">
                     <label>Weight</label>
                     <div class="dimension-weight-toggle">
-                        <button class="active" onclick="toggleWeightType('${dimId}', 'total')">Total</button>
-                        <button onclick="toggleWeightType('${dimId}', 'perPiece')">Per Pc</button>
+                        <button type="button" class="active" onclick="toggleWeightType('${dimId}', 'total')">Total</button>
+                        <button type="button" onclick="toggleWeightType('${dimId}', 'perPiece')">Per Pc</button>
                     </div>
                     <input type="number" class="form-input" placeholder="0.00 ${weightUnit}" step="0.01" 
                            id="${dimId}-weight" onchange="updateTotals('${cargoItemId}')">
                 </div>
-                <button class="remove-btn" onclick="removeDimension('${dimId}', '${cargoItemId}')">✕</button>
+                <button type="button" class="remove-btn" onclick="removeDimension('${dimId}', '${cargoItemId}')">✕</button>
             `;
             dimensionsContainer.appendChild(dimensionItem);
         }
@@ -3865,6 +3865,13 @@ document.getElementById('hidden_service_type').value = selectedCargoType;
 document.getElementById('wizardSearchForm').submit();
             }
         }
+
+        // Only the Get Quotes button may send the search. getQuotes() calls form.submit(),
+        // which does not fire this event; anything else (Enter in a field, a stray button)
+        // is a browser-initiated submit and is blocked here so the ERP is not called early.
+        document.getElementById('wizardSearchForm').addEventListener('submit', function (e) {
+            e.preventDefault();
+        });
 
         // --- History Management ---
         document.addEventListener('DOMContentLoaded', function () {

@@ -454,9 +454,9 @@ def _save_branding(target, system):
         banner_path = _save_uploaded_image(request.files.get('banner_file'), ALLOWED_BANNER_EXTENSIONS)
         if banner_path:
             target.login_banner_path = banner_path
-        target.company_name = request.form.get('company_name', '').strip() or 'FAST TRANSIT LINE'
-        target.company_address = request.form.get('company_address', '').strip() or 'SCHOUWKENSSTRAAT 1, 2030 ANTWERPEN, BELGIUM'
-        target.company_phone = request.form.get('company_phone', '').strip() or '+32 (0)3 5419676'
+        target.company_name = request.form.get('company_name', '').strip()
+        target.company_address = request.form.get('company_address', '').strip()
+        target.company_phone = request.form.get('company_phone', '').strip()
     else:
         for field in ('company_name', 'company_address', 'company_phone'):
             _assign(target, field, request.form.get(field, '').strip(), system)

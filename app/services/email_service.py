@@ -186,16 +186,22 @@ class SystemMailer:
         Sent to the customer when Atlas ERP activates their portal account.
         """
         code_line = f"<li><strong>Your Customer Code:</strong> {erp_customer_code}</li>" if erp_customer_code else ""
-        subject = "Your FTL Portal Account is Now Active"
+        try:
+            from app.services.customer_settings import effective_settings
+            co_name = getattr(effective_settings(None), 'company_name', None) or ''
+        except Exception:
+            co_name = ''
+        portal_name = f"{co_name} Client Portal" if co_name else "Client Portal"
+        subject = f"Your {portal_name} Account is Now Active"
         html = f"""
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 30px; color: #1a1a2e; background: #f9fafb; border-radius: 10px;">
             <div style="text-align:center; margin-bottom: 24px;">
                 <h1 style="color: #0d47a1; font-size: 1.6rem; margin-bottom: 4px;">Account Activated ✅</h1>
-                <p style="color: #555; font-size: 0.95rem;">Fast Transit Line – Client Portal</p>
+                <p style="color: #555; font-size: 0.95rem;">{portal_name}</p>
             </div>
             <p style="font-size: 1rem;">Hi <strong>{user_name}</strong>,</p>
             <p style="font-size: 0.95rem; line-height: 1.6;">
-                Great news! Your account on the <strong>FTL Client Portal</strong> has been reviewed and 
+                Great news! Your account on the <strong>{portal_name}</strong> has been reviewed and 
                 <span style="color: #059669; font-weight: 600;">activated</span>. You can now log in and 
                 start managing your shipments, quotes, and bookings.
             </p>
@@ -279,7 +285,7 @@ class SystemMailer:
             return False
 
         settings = effective_settings(user)
-        co_name = getattr(settings, 'company_name', None) or 'Fast Transit Line'
+        co_name = getattr(settings, 'company_name', None) or ''
 
         # Generate PDF attachment
         pdf_data = None
@@ -399,7 +405,7 @@ class SystemMailer:
             return False
 
         settings = effective_settings(user)
-        co_name = getattr(settings, 'company_name', None) or 'Fast Transit Line'
+        co_name = getattr(settings, 'company_name', None) or ''
 
         origin_val = booking.origin or 'N/A'
         dest_val = booking.destination or 'N/A'

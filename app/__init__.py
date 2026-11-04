@@ -31,9 +31,9 @@ def _get_cached_global_settings():
                     'default_layout': settings.default_layout or 'sidebar',
                     'typography': settings.typography or 'Inter',
                     'terms_conditions_url': settings.terms_conditions_url or '',
-                    'company_name': settings.company_name or 'FAST TRANSIT LINE',
-                    'company_address': settings.company_address or 'SCHOUWKENSSTRAAT 1, 2030 ANTWERPEN, BELGIUM',
-                    'company_phone': settings.company_phone or '+32 (0)3 5419676'
+                    'company_name': settings.company_name or '',
+                    'company_address': settings.company_address or '',
+                    'company_phone': settings.company_phone or ''
                 }
             else:
                 _settings_cache['data'] = {
@@ -43,9 +43,9 @@ def _get_cached_global_settings():
                     'default_layout': 'sidebar',
                     'typography': 'Inter',
                     'terms_conditions_url': '',
-                    'company_name': 'FAST TRANSIT LINE',
-                    'company_address': 'SCHOUWKENSSTRAAT 1, 2030 ANTWERPEN, BELGIUM',
-                    'company_phone': '+32 (0)3 5419676'
+                    'company_name': '',
+                    'company_address': '',
+                    'company_phone': ''
                 }
         except Exception:
             return {
@@ -55,9 +55,9 @@ def _get_cached_global_settings():
                 'default_layout': 'sidebar',
                 'typography': 'Inter',
                 'terms_conditions_url': '',
-                'company_name': 'FAST TRANSIT LINE',
-                'company_address': 'SCHOUWKENSSTRAAT 1, 2030 ANTWERPEN, BELGIUM',
-                'company_phone': '+32 (0)3 5419676'
+                'company_name': '',
+                'company_address': '',
+                'company_phone': ''
             }
         _settings_cache['expires_at'] = now + 300 # Cache for 5 minutes
     return _settings_cache['data']
@@ -288,7 +288,8 @@ def create_app(config_class=Config):
             'system_typography': typography,
             'system_terms_url': terms_url,
             'system_incoterm_rules': incoterm_rules,
-            'system_door_countries': door_countries
+            'system_door_countries': door_countries,
+            'system_company_name': settings_data.get('company_name') or ''
         }
 
     from app.routes.auth import auth
