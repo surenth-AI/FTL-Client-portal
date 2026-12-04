@@ -1,0 +1,56 @@
+{% extends 'admin/settings/_layout.html' %}
+{% block page_title %}Booking defaults{% endblock %}
+{% block page_icon %}bi-box-seam{% endblock %}
+{% block page_description %}ERP codes used when a booking is sent to Atlas. Options come from Atlas, so nothing is fixed in code.{% endblock %}
+
+{% block settings_body %}
+{% macro code_row(field, label, help, list_name) %}
+<div class="settings-row">
+    <div>
+        <div class="settings-row-label">{{ label }}</div>
+        <p class="settings-row-help">{{ help }}</p>
+    </div>
+    <div>
+        <select name="{{ field }}" class="form-select">
+            <option value="">Not set</option>
+            {% for opt in code_lists.get(list_name, []) %}
+            <option value="{{ opt.code }}" {% if settings[field] == opt.code %}selected{% endif %}>
+                {{ opt.name }}{% if opt.name != opt.code %} ({{ opt.code }}){% endif %}
+            </option>
+            {% endfor %}
+        </select>
+        {% if not code_lists.get(list_name) %}
+        <div class="form-text text-danger">Atlas returned no options for this list. Check the ERP connection.</div>
+        {% endif %}
+    </div>
+</div>
+{% endmacro %}
+
+<section class="settings-card">
+    <div class="settings-card-header">
+        <div>
+            <h6 class="settings-card-title">Shipment coding</h6>
+            <p class="settings-card-desc">Applied to every booking sent to Atlas.</p>
+        </div>
+    </div>
+    {{ code_row('booking_transport_mode', 'Transport mode', 'The carriage mode, e.g. ocean.', 'freighttransportmode') }}
+    {{ code_row('booking_equipment_type', 'Equipment type', 'The equipment the cargo moves in, e.g. container.', 'freighttransporttype') }}
+    {{ code_row('booking_cargo_classification', 'Cargo classification', 'Atlas requires this on every booking.', 'cargoclassification') }}
+    {{ code_row('booking_payment_method', 'Payment method', 'Freight payment method sent with the booking.', 'paymentmethod') }}
+</section>
+
+<section class="settings-card">
+    <div class="settings-card-header">
+        <div>
+            <h6 class="settings-card-title">Movement type</h6>
+            <p class="settings-card-desc">Chosen automatically by the booking's shipment type.</p>
+        </div>
+    </div>
+    {{ code_row('booking_movement_lcl', 'For LCL bookings', 'Used when the booking is Less than Container Load.', 'movementtype') }}
+    {{ code_row('booking_movement_fcl', 'For FCL bookings', 'Used when the booking is Full Container Load.', 'movementtype') }}
+</section>
+
+<p class="text-muted" style="font-size:.78rem;">
+    If any value is left as "Not set", bookings cannot be sent to Atlas until an administrator selects it.
+</p>
+{% endblock %}

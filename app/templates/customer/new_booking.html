@@ -1768,7 +1768,12 @@
                                     <label class="form-label">Customer Reference / PO Number</label>
                                     <input type="text" class="form-input" id="customerRef" placeholder="e.g. PO-44213">
                                 </div>
-
+                                <div class="form-group">
+                                    <label class="form-label">Incoterm</label>
+                                    <select class="form-select" id="bookingIncoterm">
+                                        <option value="">Select incoterm</option>
+                                    </select>
+                                </div>
                             </div>
                             <div class="form-group">
                                 <label class="form-label">Special Instructions</label>
@@ -3158,13 +3163,8 @@
                 </div>
                 <div class="form-group">
                     <label class="form-label">Package Type <span class="required">*</span></label>
-                    <select class="form-select" id="${itemId}-package">
+                    <select class="form-select bk-package-select" id="${itemId}-package">
                         <option value="">Select package type</option>
-                        <option value="pallets">Pallets</option>
-                        <option value="boxes">Boxes/Crates</option>
-                        <option value="drums">Drums</option>
-                        <option value="bags">Bags</option>
-                        <option value="other">Other</option>
                     </select>
                 </div>
                 <div class="form-group">
@@ -3229,7 +3229,38 @@
             </div>
         `;
             cargoItemsContainer.appendChild(cargoItem);
+            const pkgSel = document.getElementById(`${itemId}-package`);
+            if (pkgSel && typeof fillPackageOptions === 'function') fillPackageOptions(pkgSel);
         }
+
+        // --- ERP lookups for the booking page: package types and incoterms (no hardcoding) ---
+        let bkPackageTypes = [];
+        let bkIncoterms = [];
+        function fillPackageOptions(sel) {
+            if (!sel) return;
+            const cur = sel.value;
+            sel.innerHTML = '<option value="">Select package type</option>' +
+                bkPackageTypes.map(p => `<option value="${p.code}">${(p.name || p.code)}</option>`).join('');
+            if (cur) sel.value = cur;
+        }
+        async function loadBookingLookups() {
+            try {
+                const r = await fetch('/customer/api/lookups');
+                if (!r.ok) return;
+                const d = await r.json();
+                bkPackageTypes = d.package_types || [];
+                bkIncoterms = d.incoterms || [];
+                document.querySelectorAll('.bk-package-select').forEach(fillPackageOptions);
+                const inc = document.getElementById('bookingIncoterm');
+                if (inc) {
+                    const cur = inc.value;
+                    inc.innerHTML = '<option value="">Select incoterm</option>' +
+                        bkIncoterms.map(i => `<option value="${i.code}">${(i.name || i.code)}</option>`).join('');
+                    if (cur) inc.value = cur;
+                }
+            } catch (e) { console.error('booking lookups failed', e); }
+        }
+        document.addEventListener('DOMContentLoaded', loadBookingLookups);
 
         function removeCargoItem(itemId) {
             const item = document.getElementById(itemId);
@@ -3497,51 +3528,60 @@
                 showAlert('Please confirm the Terms & Conditions to proceed.');
                 return;
             }
-            // Create a form to submit
-            const form = document.createElement('form');
-            form.method = 'POST';
-            form.action = "{{ url_for('customer.new_booking') }}";
-            
-            function addField(name, value) {
-                const input = document.createElement('input');
-                input.type = 'hidden';
-                input.name = name;
-                input.value = value;
-                form.appendChild(input);
-            }
-            
-            addField('origin', document.getElementById('originLocation').value);
-            addField('destination', document.getElementById('destLocation').value);
-            addField('service_type', document.querySelector('.cargo-option.active').textContent.includes('FCL') ? 'FCL' : 'LCL');
-            
-            // Add Cargo items
-            const items = document.querySelectorAll('.cargo-item');
-            items.forEach(item => {
-                const id = item.id;
-                const qty = document.getElementById(`${id}-pieces`).value || 1;
-                const pkg = document.getElementById(`${id}-package`).value || 'pallets';
-                const wt = document.getElementById(`${id}-weight`).value || 0;
-                const vol = document.getElementById(`${id}-volume`).value || 0;
-                
-                if (form.querySelector('[name="service_type"]').value === 'LCL') {
-                    addField('item_qty[]', qty);
-                    addField('item_type[]', pkg);
-                    addField('item_weight[]', wt);
-                    addField('item_volume[]', vol);
-                } else {
-                    addField('cont_qty[]', qty);
-                    addField('cont_type[]', pkg);
-                    addField('cont_weight[]', wt);
-                    addField('cont_volume[]', vol);
-                }
-            });
-            
-            // Ready date and remarks
-            addField('ready_date', document.getElementById('readyDate') ? document.getElementById('readyDate').value : '');
-            addField('remarks', document.getElementById('refInput').value + (document.getElementById('instructionsInput').value ? ' - ' + document.getElementById('instructionsInput').value : ''));
 
-            document.body.appendChild(form);
-            form.submit();
+            const val = id => { const e = document.getElementById(id); return (e && e.value != null) ? String(e.value).trim() : ''; };
+            const fd = new FormData();
+            const add = (n, v) => fd.append(n, v == null ? '' : v);
+
+            add('origin', val('originLocation'));
+            add('destination', val('destLocation'));
+            add('service_type', 'LCL');   // FCL is handled off-portal ("contact our office")
+            add('customer_reference', val('customerRef'));
+            add('incoterm', val('bookingIncoterm'));
+            add('special_instructions', val('specialInstructions'));
+            // Sailing (optional)
+            add('vessel_name', val('sailingVesselText'));
+            // Parties (portal-only)
+            ['shipper', 'consignee'].forEach(p => {
+                add(p + '_company', val(p + 'Company'));
+                add(p + '_contact', val(p + 'Contact'));
+                add(p + '_address', val(p + 'Address'));
+                add(p + '_email',   val(p + 'Email'));
+                add(p + '_phone',   val(p + 'Phone'));
+            });
+            add('notify_company', val('notifyCompany'));
+            add('notify_email', val('notifyEmail'));
+
+            // Cargo items -> item_* arrays (the server stores these)
+            document.querySelectorAll('.cargo-item').forEach(item => {
+                const id = item.id;
+                const isHaz = (val(`${id}-goods`) === 'hazardous');
+                add('item_qty[]', val(`${id}-pieces`) || '1');
+                add('item_type[]', val(`${id}-package`));
+                add('item_weight[]', val(`${id}-weight`) || '0');
+                add('item_volume[]', val(`${id}-volume`) || '0');
+                add('item_hs[]', val(`${id}-hscode`));
+                add('item_desc[]', val(`${id}-description`));
+                add('item_is_imo[]', isHaz ? 'yes' : 'no');
+            });
+
+            const btn = document.querySelector('.btn-success[onclick="submitBookingRequest()"]');
+            if (btn) { btn.disabled = true; btn.textContent = 'Submitting...'; }
+            fetch("{{ url_for('customer.new_booking') }}", {
+                method: 'POST', body: fd, credentials: 'same-origin',
+                headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' }
+            }).then(async resp => {
+                let data = null; try { data = await resp.json(); } catch (e) {}
+                if (resp.ok && data && data.success) {
+                    window.location.href = data.redirect || "{{ url_for('customer.my_shipments') }}";
+                } else {
+                    showAlert((data && data.message) || 'We could not submit the booking. Please try again.');
+                    if (btn) { btn.disabled = false; btn.textContent = '📨 Submit Booking Request'; }
+                }
+            }).catch(() => {
+                showAlert('We could not reach the server. Please try again.');
+                if (btn) { btn.disabled = false; btn.textContent = '📨 Submit Booking Request'; }
+            });
         }
         addCargoItem();
         updateDocumentRequirements();

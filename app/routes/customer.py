@@ -1,6 +1,6 @@
 from flask import Blueprint, render_template, redirect, url_for, flash, request, session, current_app, jsonify, send_file, abort
 from flask_login import login_required, current_user
-from app.models.models import Rate, Booking, TrackingEvent, CargoItem, BookingAttachment, ShippingInstruction, UserAccountMapping, UserBranchMapping
+from app.models.models import Rate, Booking, TrackingEvent, CargoItem, BookingAttachment, ShippingInstruction, UserAccountMapping, UserBranchMapping, User
 from app.services.rate_engine import RateEngine
 from app import db
 from datetime import datetime
@@ -161,60 +161,177 @@ def _parse_cc(loc_str, hint=None):
             return v
     return hint or ''
 
+def _erp_ids_for_user(user_id):
+    """ERP (account, branch, contact) for a portal user, from the same DB mappings the rate search uses.
+
+    Works without a request context (background threads). Uses the first mapping (lowest id),
+    like _get_user_account_id / _get_user_branch_id. Any missing value is returned as None;
+    nothing is defaulted.
+    """
+    def _as_int(v):
+        try:
+            return int(str(v).strip())
+        except (TypeError, ValueError):
+            return None
+
+    acc = (UserAccountMapping.query.filter_by(user_id=user_id)
+           .order_by(UserAccountMapping.id.asc()).first())
+    br = (UserBranchMapping.query.filter_by(user_id=user_id)
+          .order_by(UserBranchMapping.id.asc()).first())
+    user = db.session.get(User, user_id)
+    return (_as_int(acc.account_id) if acc else None,
+            _as_int(br.branch_id) if br else None,
+            _as_int(getattr(user, 'erp_contact_id', None)) if user else None)
+
+
+def _dims_in_cm(value, uom):
+    """Item dimension converted to cm; the ERP stores length/width/height in cm."""
+    v = float(value or 0)
+    u = (uom or 'cm').strip().lower()
+    if u in ('m', 'mtr', 'meter', 'metre'):
+        return round(v * 100, 2)
+    if u in ('in', 'inch', 'inches'):
+        return round(v * 2.54, 2)
+    return v
+
+
 def post_booking_to_api(booking_id):
+    """Send a portal booking to the ERP (POST /api/Bookings) for the booking owner's own account.
+
+    customerId, branchId and customerContactId come from the owner's mappings. If any is
+    missing the booking is not sent (no default account is ever used).
+    """
+    log = current_app.logger
     try:
         booking = get_booking_safely(booking_id)
         if not booking:
-            print(f"Booking {booking_id} not found in database for API post.")
+            log.error(f"ERP booking post: booking {booking_id} not found")
             return
-            
-        por_name, por_code = parse_location(booking.place_of_receipt or booking.origin)
+
+        account_id, branch_id, contact_id = _erp_ids_for_user(booking.user_id)
+        missing = [n for n, v in (('account', account_id), ('branch', branch_id), ('contact', contact_id)) if not v]
+        if missing:
+            log.error(f"ERP booking post skipped for booking {booking.id}: no ERP {', '.join(missing)} mapped to user {booking.user_id}")
+            return
+
+        # ERP protocol codes come from the admin Booking defaults, never hardcoded.
+        from app.services.customer_settings import effective_settings
+        owner = User.query.get(booking.user_id)
+        cfg = effective_settings(owner)
+        service = (booking.service_type or '').upper()
+        movement = cfg.booking_movement_lcl if service == 'LCL' else (cfg.booking_movement_fcl if service == 'FCL' else None)
+        codes = {
+            'freightTransportMode': cfg.booking_transport_mode,
+            'freightTransportType': cfg.booking_equipment_type,
+            'cargoClassification': cfg.booking_cargo_classification,
+            'paymentMethod': cfg.booking_payment_method,
+            'movementType': movement,
+        }
+        missing_codes = [k for k, v in codes.items() if not v]
+        if missing_codes:
+            log.error(f"ERP booking post skipped for booking {booking.id}: Booking defaults not configured ({', '.join(missing_codes)}). Set them in Admin > Settings > Booking defaults.")
+            return
+
+        por_name, por_code = parse_location(booking.place_of_receipt or '')
         pol_name, pol_code = parse_location(booking.origin)
         pod_name, pod_code = parse_location(booking.destination)
-        del_name, del_code = parse_location(booking.place_of_delivery or booking.destination)
-        
-        is_hazmat = any(item.is_imo for item in booking.cargo_items)
-        
-        total_qty = sum([item.quantity for item in booking.cargo_items if item.quantity]) + sum([item.container_count for item in booking.cargo_items if item.container_count])
-        total_weight = sum([item.weight_kg for item in booking.cargo_items if item.weight_kg])
-        total_volume = sum([item.volume_cbm for item in booking.cargo_items if item.volume_cbm]) or booking.volume
-        
-        payload = [{
-            "bookingID": 0, 
-            "branchID": 1,
-            "bookingRef": f"BK-{booking.id:06d}",
-            "fileRef": f"FILE-{booking.id:06d}",
-            "customerRef": booking.customer_ref or "N/A",
-            "createdOn": booking.created_at.isoformat() + "Z" if booking.created_at else datetime.utcnow().isoformat() + "Z",
-            "porLocode": por_code,
-            "porLocation": por_name,
-            "polLocode": pol_code,
-            "polLocation": pol_name,
-            "podLocode": pod_code,
-            "podLocation": pod_name,
-            "delLocode": del_code,
-            "delLocation": del_name,
-            "vessel": booking.vessel_name or "",
-            "voyage": booking.voyage_number or "",
-            "trafficType": booking.traffic_type or "",
-            "isRoutingOrder": True,
-            "isHazmat": is_hazmat,
-            "totalColli": total_qty,
-            "totalWeight": total_weight,
-            "totalVolume": total_volume
-        }]
-        
-        headers = {'Content-Type': 'application/json'}
-        response = requests.post(f'{erp_base_url()}/api/Bookings', json=payload, headers=headers, timeout=10)
-        
-        if response.status_code == 200:
-            booking.api_booking_ref = "SUCCESS"
+        del_name, del_code = parse_location(booking.place_of_delivery or '')
+
+        commodities = []
+        for item in booking.cargo_items:
+            # For FCL the container count/type stand in for package count/code
+            if service == 'FCL':
+                qty = int(item.container_count or item.quantity or 0)
+                pkg_code = item.container_type or item.package_type or ""
+            else:
+                qty = int(item.quantity or 0)
+                pkg_code = item.package_type or ""
+            dims = []
+            if item.length and item.width and item.height:
+                dims.append({
+                    "volume": float(item.volume_cbm or 0), "id": 0, "commodityID": 0, "amount": qty,
+                    "length": _dims_in_cm(item.length, item.uom), "lengthIN": 0,
+                    "width": _dims_in_cm(item.width, item.uom), "widthIN": 0,
+                    "height": _dims_in_cm(item.height, item.uom), "heightIN": 0,
+                    "weight": 0, "weightLbs": 0, "pkgType": pkg_code, "trackingNr": "",
+                })
+            imo_list = []
+            if item.is_imo:
+                imo_list.append({
+                    "id": 0, "commodityID": 0, "un": item.un_number or "", "class": item.imo_class or "",
+                    "pg": item.packing_group or "", "flashPoint": "", "properShippingName": "",
+                    "subsidiaryRisk": "", "solidLiquid": "", "emsCode": "", "tunnelCode": "",
+                    "packingGroup": item.packing_group or "", "isLimitedQuantity": False,
+                    "isMarinePollutant": False, "technicalName": "",
+                    "weightGross": float(item.weight_kg or 0), "weightNet": 0,
+                    "nrPackages": qty, "packageCode": pkg_code,
+                })
+            commodities.append({
+                "commodityID": 0, "nrPackages": qty,
+                "packageCode": pkg_code,
+                "packageTypeDescription": _package_label(pkg_code) if pkg_code else "",
+                "commodityDescription": item.description or booking.general_description or "",
+                "marksNumbers": item.marks_numbers or "",
+                "weight": float(item.weight_kg or 0), "weightNet": 0,
+                "weightVerified": False, "weightNetVerified": False, "volumeVerified": False,
+                "cargoType": "DG" if item.is_imo else "",
+                "isHazmat": bool(item.is_imo),
+                "volume": float(item.volume_cbm or 0),
+                "dimensions": dims, "imoList": imo_list,
+                "hsCodeList": [item.hs_code] if item.hs_code else [],
+            })
+
+        # Every text field must be present: the ERP rejects null strings with 400.
+        payload = {
+            "bookingId": 0, "bkgPrefix1": "", "bkgPrefix2": "", "bkgCounter": 0,
+            "bookingRef": "", "quotationRef": "",
+            "branchId": branch_id,
+            "customerId": account_id,
+            "customerName": "",
+            "customerContactId": contact_id,
+            "customerContactName": "",
+            "customerReference": booking.customer_ref or "",
+            "trafficType": (booking.traffic_type or "").upper(),
+            "freightTransportMode": codes['freightTransportMode'],   # from admin Booking defaults
+            "freightTransportType": codes['freightTransportType'],   # from admin Booking defaults
+            "movementType": codes['movementType'],                   # LCL/FCL default from settings
+            "cargoClassification": codes['cargoClassification'],     # from admin Booking defaults
+            "incoTerm": booking.freight_terms or "",
+            "incoLocation": "",
+            "entryMethod": "", "paymentMethod": codes['paymentMethod'],
+            "specialInstructions": booking.special_instructions or "",
+            "internalMemo": "",
+            "tpLaneId": 0,                     # the ERP resolves the lane from the port codes
+            "vessel": booking.vessel_name or "", "imo": "", "voyage": booking.voyage_number or "",
+            "porLocode": por_code, "porLocation": por_name,
+            "polLocode": pol_code, "polLocation": pol_name,
+            "podLocode": pod_code, "podLocation": pod_name,
+            "delLocode": del_code, "delLocation": del_name,
+            "createdOn": (booking.created_at or datetime.utcnow()).isoformat(),
+            "createdBy": "", "defaultLanguage": "",
+            "haulageOriginNeeded": bool(booking.pickup_address),
+            "haulageDestinationNeeded": bool(booking.place_of_delivery),
+            "isRoutingOrder": False,
+            "whsStatus": "", "cfsOriginRef": "", "cfsDestinationRef": "", "opsManager": "",
+            "commodities": commodities,
+            "vasList": [],
+        }
+
+        headers = {'accept': 'application/json', 'Content-Type': 'application/json', 'x-api-key': erp_api_key()}
+        response = requests.post(f'{erp_base_url()}/api/Bookings', json=payload, headers=headers, timeout=30)
+
+        if response.status_code in (200, 201):
+            data = response.json() if response.content else {}
+            erp_ref = (data.get('bookingRef') or '').strip()
+            erp_id = data.get('bookingId')
+            # Store the ERP's own reference; until the ERP numbers it, keep its bookingId
+            booking.api_booking_ref = erp_ref or (f"ERP-ID-{erp_id}" if erp_id else None)
             db.session.commit()
-            print(f"Booking {booking_id} successfully posted to API.")
+            log.info(f"Booking {booking.id} posted to ERP for account {account_id}: bookingId={erp_id} bookingRef={erp_ref or '(not yet assigned)'}")
         else:
-            print(f"Failed to post booking {booking_id} to API: {response.status_code} - {response.text}")
+            log.error(f"ERP booking post failed for booking {booking.id} (account {account_id}): {response.status_code} {response.text[:500]}")
     except Exception as e:
-        print(f"Error posting booking {booking_id} to API: {e}")
+        log.error(f"Error posting booking {booking_id} to ERP: {e}")
 
 @customer.route('/dashboard')
 @login_required
@@ -1787,6 +1904,20 @@ def download_pdf(quote_id=None):
     
     return response
 
+def _wants_json_reply():
+    """True when the quote search was sent in the background by the rates page."""
+    return request.is_json or request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+
+
+def _rates_fail(msg):
+    """Report a quote search error: JSON for background requests so the page keeps the
+    user's inputs, otherwise flash and reload the rates page."""
+    if _wants_json_reply():
+        return jsonify({'success': False, 'message': msg}), 400
+    flash(msg, 'danger')
+    return redirect(url_for('customer.rates'))
+
+
 @customer.route('/rates', methods=['GET', 'POST'])
 @login_required
 def rates():
@@ -1802,27 +1933,21 @@ def rates():
         # Extract IDs from User Profile mappings
         branch_id = _get_user_branch_id()
         if branch_id is None:
-            flash(_NO_BRANCH_MSG, 'danger')
-            return redirect(url_for('customer.rates'))
+            return _rates_fail(_NO_BRANCH_MSG)
 
         customer_id = _get_user_account_id()
         if customer_id is None:
-            flash(_NO_ACCOUNT_MSG, 'danger')
-            return redirect(url_for('customer.rates'))
+            return _rates_fail(_NO_ACCOUNT_MSG)
 
         account_contact_id = current_user.erp_contact_id
         if not account_contact_id:
-            flash('No ERP contact ID is mapped with your user account. Please contact an administrator.', 'danger')
-            return redirect(url_for('customer.rates'))
+            return _rates_fail('No ERP contact ID is mapped with your user account. Please contact an administrator.')
 
         # Build API Payload
         traffic_type = (request.form.get("traffic_type") or "").strip().upper()
         if traffic_type not in ("EX", "IM"):
             msg = "Traffic type is required. Please select Export or Import before submitting."
-            if request.is_json:
-                return jsonify({'success': False, 'message': msg}), 400
-            flash(msg, "danger")
-            return redirect(url_for('customer.rates'))
+            return _rates_fail(msg)
         
         valid_from = request.form.get("cargo_ready_date", "")
         if not valid_from:
@@ -1865,8 +1990,7 @@ def rates():
 
         incoterm_val = request.form.get("freight_terms", "").strip()
         if not incoterm_val:
-            flash("Incoterm is required. Please select an Incoterm before submitting.", "danger")
-            return redirect(url_for('customer.rates'))
+            return _rates_fail("Incoterm is required. Please select an Incoterm before submitting.")
 
         vas_list = request.form.getlist('vas_code[]')
 
@@ -1995,7 +2119,7 @@ def rates():
             
             if api_resp.status_code in [200, 201]:
                 data = api_resp.json()
-                
+
                 # Option 1 Validation: Check if Customs Clearance was requested and verify tariff lines
                 customs_requested = False
                 for key in request.form.keys():
@@ -2017,8 +2141,7 @@ def rates():
                 )
 
                 if customs_requested and not has_customs_charge:
-                    flash("Quotation Unavailable: You requested Customs Clearance, but the ERP tariff database for this lane does not have a configured Customs Clearance charge. Incomplete offers with missing charges cannot be generated.", "danger")
-                    return redirect(url_for('customer.rates'))
+                    return _rates_fail("Quotation Unavailable: You requested Customs Clearance, but the ERP tariff database for this lane does not have a configured Customs Clearance charge. Incomplete offers with missing charges cannot be generated.")
 
 
                 # The new API endpoint wraps the response in a "quotation" object containing "header"
@@ -2067,6 +2190,8 @@ def rates():
                         'quotation': data
                     })
 
+                if _wants_json_reply():
+                    return jsonify({'success': True, 'redirect': url_for('customer.rate_results')})
                 return redirect(url_for('customer.rate_results'))
             else:
                 import json as _json; print("Constructed Payload:", _json.dumps(payload, indent=2))
@@ -2085,14 +2210,9 @@ def rates():
                 if error_msg and 'validOn must be today or later' in error_msg:
                     ui_msg = "The cargo ready date cannot be in the past. Please select today's date or a future date."
 
-                if request.is_json:
-                    return jsonify({'success': False, 'message': ui_msg}), 400
-
-                flash(ui_msg, "danger")
-                return redirect(url_for('customer.rates'))
+                return _rates_fail(ui_msg)
         except Exception as e:
-            flash(f"API Error: {str(e)}", "danger")
-            return redirect(url_for('customer.rates'))
+            return _rates_fail(f"API Error: {str(e)}")
     query_data = {}
     quote_id = request.args.get('quote_id')
     origin_param = request.args.get('origin')
@@ -2457,6 +2577,27 @@ def _extract_locode(val):
         return cleaned
     return cleaned
 
+def _detect_traffic_type(origin_raw, dest_raw, branch_id=None):
+    """Return 'EX'/'IM' for a route from the ERP transport lanes, or '' if not found."""
+    origin = _extract_locode(origin_raw or '')
+    destination = _extract_locode(dest_raw or '')
+    if not origin or not destination:
+        return ''
+    lanes = _get_cached_transport_lanes() or []
+    # Prefer the user's branch, then any branch
+    for only_branch in (True, False):
+        for lane in lanes:
+            if only_branch and branch_id and lane.get('branchID') != branch_id:
+                continue
+            l_from = (lane.get('fromUNLocode') or '').strip().upper()
+            l_to = (lane.get('toUNLocode') or '').strip().upper()
+            if l_from == origin and l_to == destination:
+                tt = (lane.get('trafficType') or '').strip().upper()
+                if tt in ('EX', 'IM'):
+                    return tt
+    return ''
+
+
 @customer.route('/api/detect-traffic-type')
 @login_required
 def api_detect_traffic_type():
@@ -2587,65 +2728,98 @@ def new_booking():
         flash('Unauthorized access.', 'danger')
         return redirect(url_for('index'))
     if request.method == 'POST':
-        origin = request.form.get('origin')
-        destination = request.form.get('destination')
-        service_type = request.form.get('service_type', 'LCL')
-        
-        cargo_items = []
+        origin = (request.form.get('origin') or '').strip()
+        destination = (request.form.get('destination') or '').strip()
+        service_type = (request.form.get('service_type', 'LCL') or 'LCL').upper()
+
+        def _fail(msg):
+            if _wants_json_reply():
+                return jsonify({'success': False, 'message': msg}), 400
+            flash(msg, 'danger')
+            return redirect(url_for('customer.new_booking'))
+
+        # A booking can only reach the ERP when the account, branch and contact are mapped.
+        account_id, branch_id, contact_id = _erp_ids_for_user(current_user.id)
+        missing = [n for n, v in (('account', account_id), ('branch', branch_id), ('contact', contact_id)) if not v]
+        if missing:
+            return _fail("Your account isn't fully set up for booking yet (missing: "
+                         + ", ".join(missing) + "). Please contact support.")
+
+        if not origin or not destination:
+            return _fail("Please choose an origin and destination.")
+
+        # Total volume from the submitted cargo
         total_volume = 0.0
-        
         if service_type == 'LCL':
-            item_qtys = request.form.getlist('item_qty[]')
-            item_types = request.form.getlist('item_type[]')
-            item_weights = request.form.getlist('item_weight[]')
-            item_volumes = request.form.getlist('item_volume[]')
-            
-            for i in range(len(item_qtys)):
-                vol = float(item_volumes[i]) if i < len(item_volumes) and item_volumes[i] else 0.0
-                total_volume += vol
-                cargo_items.append({
-                    'qty': item_qtys[i],
-                    'type': item_types[i],
-                    'weight': item_weights[i],
-                    'volume': vol
-                })
-            
-            # Use top-level volume if provided and only 1 item, or use sum
-            top_vol = request.form.get('volume')
-            if top_vol and not total_volume:
-                total_volume = float(top_vol)
-        else: # FCL
-            cont_types = request.form.getlist('cont_type[]')
-            cont_qtys = request.form.getlist('cont_qty[]')
-            p_qtys = request.form.getlist('cont_p_qty[]')
-            p_types = request.form.getlist('cont_p_type[]')
-            c_weights = request.form.getlist('cont_weight[]')
-            c_volumes = request.form.getlist('cont_volume[]')
-            
-            for i in range(len(cont_types)):
-                vol = float(c_volumes[i]) if i < len(c_volumes) and c_volumes[i] else 0.0
-                qty = int(cont_qtys[i]) if i < len(cont_qtys) and cont_qtys[i] else 1
-                total_volume += (vol * qty)
-                cargo_items.append({
-                    'cont_type': cont_types[i],
-                    'cont_qty': qty,
-                    'p_qty': p_qtys[i] if i < len(p_qtys) else '',
-                    'p_type': p_types[i] if i < len(p_types) else '',
-                    'weight': c_weights[i] if i < len(c_weights) else '',
-                    'volume': vol
-                })
-        
-        # Store in session for results page and pre-filling
-        session['search_query'] = {
-            'origin': origin,
-            'destination': destination,
-            'volume': total_volume,
-            'service_type': service_type,
-            'cargo_items': cargo_items
-        }
-        
-        return redirect(url_for('customer.rate_results'))
-        
+            for v in request.form.getlist('item_volume[]'):
+                total_volume += float(v) if v else 0.0
+        else:
+            c_vols = request.form.getlist('cont_volume[]')
+            c_qtys = request.form.getlist('cont_qty[]')
+            for i, v in enumerate(c_vols):
+                q = int(c_qtys[i]) if i < len(c_qtys) and c_qtys[i] else 1
+                total_volume += (float(v) if v else 0.0) * q
+
+        traffic_type = (request.form.get('traffic_type') or '').upper() or _detect_traffic_type(origin, destination, branch_id)
+
+        booking = Booking(
+            user_id=current_user.id,
+            origin=origin,
+            destination=destination,
+            volume=total_volume,
+            selected_nvocc='',          # portal-internal; not sent to the ERP
+            total_cost=0.0,             # portal-internal; a direct booking has no priced rate
+            service_type=service_type,
+            status='Booked',
+            pickup_address=request.form.get('pickup_address') or None,
+            place_of_delivery=request.form.get('place_of_delivery') or None,
+            place_of_receipt=request.form.get('place_of_receipt') or None,
+            freight_terms=request.form.get('incoterm') or None,
+            customer_ref=request.form.get('customer_reference') or None,
+            traffic_type=traffic_type or None,
+            special_instructions=request.form.get('special_instructions') or None,
+            general_description=request.form.get('general_description') or None,
+            vessel_name=request.form.get('vessel_name') or None,
+            voyage_number=request.form.get('voyage_number') or None,
+            # Parties (portal-only)
+            shipper_company=request.form.get('shipper_company') or None,
+            shipper_contact=request.form.get('shipper_contact') or None,
+            shipper_address=request.form.get('shipper_address') or None,
+            shipper_email=request.form.get('shipper_email') or None,
+            shipper_phone=request.form.get('shipper_phone') or None,
+            consignee_company=request.form.get('consignee_company') or None,
+            consignee_contact=request.form.get('consignee_contact') or None,
+            consignee_address=request.form.get('consignee_address') or None,
+            consignee_email=request.form.get('consignee_email') or None,
+            consignee_phone=request.form.get('consignee_phone') or None,
+            notify_company=request.form.get('notify_company') or None,
+            notify_email=request.form.get('notify_email') or None,
+        )
+        db.session.add(booking)
+        db.session.flush()
+
+        process_cargo_items(booking, request.form, service_type)
+        try:
+            save_attachments(booking, request.files.getlist('attachments[]'))
+        except Exception as e:
+            current_app.logger.warning(f"Booking {booking.id}: attachment save failed: {e}")
+
+        db.session.add(TrackingEvent(booking_id=booking.id, status='Booked', location=origin))
+        db.session.commit()
+
+        # Send to the ERP in the background (reads the admin Booking defaults; no hardcoding)
+        try:
+            from app.utils import bg_executor, run_in_app_context
+            bg_executor.submit(run_in_app_context, current_app._get_current_object(), post_booking_to_api, booking.id)
+        except Exception as e:
+            current_app.logger.error(f"Booking {booking.id}: failed to queue ERP post: {e}")
+
+        if _wants_json_reply():
+            return jsonify({'success': True, 'booking_id': booking.id,
+                            'redirect': url_for('customer.my_shipments')})
+        flash('Booking submitted. You can track it in My Shipments.', 'success')
+        return redirect(url_for('customer.my_shipments'))
+
     # Fetch origins and destinations from Realnexus API
     origins = []
     destinations = []
@@ -3112,7 +3286,6 @@ def confirm_booking():
         place_of_delivery=place_of_delivery,
         freight_terms=request.form.get('freight_terms'),
         general_description=request.form.get('description'),
-        general_terms=request.form.get('terms'),
         status='Booked',
         customer_ref=request.form.get('customer_reference'),
         traffic_type=request.form.get('traffic_type')
@@ -3202,7 +3375,6 @@ def booking_request():
         place_of_delivery=place_of_delivery,
         freight_terms=request.form.get('freight_terms'),
         general_description=request.form.get('description'),
-        general_terms=request.form.get('terms'),
         status='Pending Review',
         customer_ref=request.form.get('customer_reference'),
         traffic_type=request.form.get('traffic_type')

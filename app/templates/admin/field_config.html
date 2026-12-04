@@ -287,7 +287,7 @@ function createRuleCard(rule, index) {
                     <div>
                         <label class="form-label">Freight Term</label>
                         <select class="form-select form-select-sm" style="min-width:170px;" onchange="updateIncotermRule(${index}, 'freightTerm', this.value)">
-                            <option value="" ${!rule.freightTerm ? 'selected' : ''}>Auto (Based on Incoterm)</option>
+                            <option value="" ${!rule.freightTerm ? 'selected' : ''}>Not set (customer chooses)</option>
                             <option value="prepaid" ${rule.freightTerm === 'prepaid' ? 'selected' : ''}>Prepaid</option>
                             <option value="collect" ${rule.freightTerm === 'collect' ? 'selected' : ''}>Collect</option>
                         </select>

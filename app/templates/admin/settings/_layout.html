@@ -12,8 +12,8 @@
     <!-- Page header -->
     <div class="settings-header">
         <nav class="settings-breadcrumb" aria-label="breadcrumb">
-            <i class="bi bi-gear"></i>
-            <span>{% block breadcrumb_root %}Settings{% endblock %}</span>
+            <i class="bi {% block breadcrumb_icon %}bi-gear{% endblock %}"></i>
+            {% block breadcrumb_root %}<span>Settings</span>{% endblock %}
             <i class="bi bi-chevron-right"></i>
             <span class="current">{{ self.page_title() }}</span>
         </nav>
@@ -30,6 +30,7 @@
             </div>
         </div>
         <div class="headbar-actions">
+            {% block headbar_actions %}
             <div class="savebar-status">
                 <span class="status-dot"></span>
                 <span class="status-text" data-clean="All changes saved" data-dirty="Unsaved changes">All changes saved</span>
@@ -38,6 +39,7 @@
             <button type="submit" form="settingsForm" class="btn btn-primary btn-settings-save" id="settingsSaveBtn">
                 <i class="bi bi-check2"></i> Save changes
             </button>
+            {% endblock %}
         </div>
     </div>
 
@@ -45,7 +47,7 @@
     {% if is_admin %}
     <!-- Section tabs (mirrors the sidebar submenu; essential in top-bar layout) -->
     <ul class="settings-tabs" role="tablist">
-        {% for key, label, icon in [('branding', 'Branding', 'bi-image'), ('appearance', 'Appearance', 'bi-palette2'), ('mail', 'Mail Server', 'bi-envelope-at')] %}
+        {% for key, label, icon in [('branding', 'Branding', 'bi-image'), ('appearance', 'Appearance', 'bi-palette2'), ('booking', 'Booking defaults', 'bi-box-seam'), ('mail', 'Mail Server', 'bi-envelope-at')] %}
         <li>
             <a href="{{ url_for('admin.settings', section=key) }}" class="{% if section == key %}active{% endif %}">
                 <i class="bi {{ icon }}"></i> {{ label }}
@@ -58,9 +60,11 @@
 
 
 
+    {% block body_wrapper %}
     <form method="POST" enctype="multipart/form-data" id="settingsForm" autocomplete="off" novalidate>
         {% block settings_body %}{% endblock %}
     </form>
+    {% endblock %}
 </div>
 
 <style>
@@ -247,22 +251,25 @@ html[data-color-scheme='dark'] .settings-pill.warning { color: #FBBF24; }
     var dirty = false;
     var submitting = false;
 
+    // Read-only pages reuse this shell without the form or save bar; guard accordingly.
     window.markSettingsDirty = function () {
-        if (dirty) return;
+        if (dirty || !statusText) return;
         dirty = true;
         bar.classList.add('is-dirty');
         statusText.textContent = statusText.dataset.dirty;
     };
 
-    form.addEventListener('input', window.markSettingsDirty);
-    form.addEventListener('change', window.markSettingsDirty);
-    form.addEventListener('submit', function () {
-        submitting = true;
-        var btn = document.getElementById('settingsSaveBtn');
-        btn.disabled = true;
-        btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Saving…';
-    });
-    document.getElementById('discardBtn').addEventListener('click', function () { dirty = false; });
+    if (form) {
+        form.addEventListener('input', window.markSettingsDirty);
+        form.addEventListener('change', window.markSettingsDirty);
+        form.addEventListener('submit', function () {
+            submitting = true;
+            var btn = document.getElementById('settingsSaveBtn');
+            if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Saving…'; }
+        });
+    }
+    var discard = document.getElementById('discardBtn');
+    if (discard) discard.addEventListener('click', function () { dirty = false; });
 
     // Compact the bar once it sticks to the top
     if ('IntersectionObserver' in window) {

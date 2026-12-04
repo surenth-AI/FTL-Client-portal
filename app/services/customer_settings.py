@@ -9,8 +9,10 @@ from app import db
 from app.access import group_ids, is_super_admin
 from app.models.models import CustomerSetting, SystemSetting
 
-BRANDING_FIELDS = ('theme_color', 'logo_path', 'company_name', 'company_address', 'company_phone',
-                   'default_layout', 'typography', 'terms_conditions_url', 'incoterm_rules', 'door_countries')
+BRANDING_FIELDS = ('theme_color', 'logo_path', 'favicon_path', 'company_name', 'company_address', 'company_phone',
+                   'default_layout', 'typography', 'terms_conditions_url', 'incoterm_rules', 'door_countries',
+                   'booking_transport_mode', 'booking_equipment_type', 'booking_cargo_classification',
+                   'booking_movement_lcl', 'booking_movement_fcl', 'booking_payment_method')
 SMTP_FIELDS = ('smtp_server', 'smtp_port', 'smtp_user', 'smtp_sender_name', 'smtp_password')
 SYSTEM_ONLY_FIELDS = ('login_banner_path',)  # the sign-in page is shown before we know the customer
 

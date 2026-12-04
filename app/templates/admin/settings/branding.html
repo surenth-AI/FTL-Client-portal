@@ -26,7 +26,27 @@
                 <i class="bi bi-cloud-arrow-up"></i>
                 <span><strong>Click to replace</strong> or drop a file here</span>
                 <small id="logoFileName">PNG, JPG or SVG</small>
-                <input type="file" id="logoFile" name="logo_file" accept=".png,.jpg,.jpeg,.svg" data-preview="logoPreview" data-name="logoFileName" data-max-mb="2">
+                <input type="file" id="logoFile" name="logo_file" accept=".png,.jpg,.jpeg,.svg" data-preview="logoPreview" data-name="logoFileName" data-max-mb="2" data-live="logo">
+            </label>
+        </div>
+    </div>
+
+    <div class="settings-row">
+        <div>
+            <div class="settings-row-label">Browser tab icon (favicon)</div>
+            <p class="settings-row-help">Small icon shown in the browser tab and bookmarks. Square PNG, ICO or SVG, at least 32 x 32 px, max 1 MB.</p>
+        </div>
+        <div class="brand-upload">
+            <div class="brand-preview checker">
+                <img src="{{ system_favicon_url or '' }}" id="faviconPreview" alt="{{ 'Current favicon' if system_favicon_url else 'No favicon set' }}"
+                     style="width:48px;height:48px;object-fit:contain;{% if not system_favicon_url %}display:none;{% endif %}">
+                {% if not system_favicon_url %}<span id="faviconEmpty" class="text-muted" style="font-size:.75rem;">Not set</span>{% endif %}
+            </div>
+            <label class="brand-drop" for="faviconFile">
+                <i class="bi bi-cloud-arrow-up"></i>
+                <span><strong>Click to replace</strong> or drop a file here</span>
+                <small id="faviconFileName">PNG, ICO or SVG</small>
+                <input type="file" id="faviconFile" name="favicon_file" accept=".png,.ico,.svg" data-preview="faviconPreview" data-name="faviconFileName" data-max-mb="1" data-live="favicon">
             </label>
         </div>
     </div>
@@ -154,12 +174,54 @@
 
 {% block settings_scripts %}
 <script>
+// Live preview: a chosen file is shown straight away in the card, and for the logo and
+// favicon also in the page itself (navigation logo, browser tab), before Save is clicked.
+// Nothing is stored until the form is saved; reloading the page shows the saved values.
+var livePreview = {
+    logo: {
+        targets: function () { return document.querySelectorAll('img.navbar-logo'); },
+        originals: null,
+        apply: function (url) {
+            var imgs = this.targets();
+            if (!this.originals) this.originals = Array.prototype.map.call(imgs, function (i) { return i.src; });
+            var originals = this.originals;
+            imgs.forEach(function (img, i) { img.src = url || originals[i]; });
+        }
+    },
+    favicon: {
+        original: (document.querySelector('link[rel~="icon"]') || {}).href || null,
+        apply: function (url) {
+            var link = document.querySelector('link[rel~="icon"]');
+            if (!url && !this.original) { if (link) link.remove(); return; }
+            if (!link) { link = document.createElement('link'); link.rel = 'icon'; document.head.appendChild(link); }
+            link.href = url || this.original;
+        }
+    }
+};
+
 document.querySelectorAll('.brand-drop input[type=file]').forEach(function (input) {
     var drop = input.closest('.brand-drop');
     var nameEl = document.getElementById(input.dataset.name);
     var preview = document.getElementById(input.dataset.preview);
-    var original = preview.src;
+    var original = preview.getAttribute('src');
+    var originalHidden = preview.style.display === 'none';
+    var emptyNote = preview.parentElement.querySelector('#faviconEmpty');
+    var live = livePreview[input.dataset.live];
+    var originalLabel = nameEl.textContent;
     var maxBytes = parseFloat(input.dataset.maxMb) * 1024 * 1024;
+
+    function show(url) {
+        if (url) {
+            preview.src = url;
+            preview.style.display = '';
+            if (emptyNote) emptyNote.style.display = 'none';
+        } else {
+            preview.src = original || '';
+            preview.style.display = originalHidden ? 'none' : '';
+            if (emptyNote) emptyNote.style.display = '';
+        }
+        if (live) live.apply(url);
+    }
 
     ['dragenter', 'dragover'].forEach(function (ev) { drop.addEventListener(ev, function () { drop.classList.add('dragover'); }); });
     ['dragleave', 'drop'].forEach(function (ev) { drop.addEventListener(ev, function () { drop.classList.remove('dragover'); }); });
@@ -167,17 +229,17 @@ document.querySelectorAll('.brand-drop input[type=file]').forEach(function (inpu
     input.addEventListener('change', function () {
         var file = input.files[0];
         nameEl.classList.remove('has-file', 'has-error');
-        if (!file) { preview.src = original; return; }
+        if (!file) { show(null); nameEl.textContent = originalLabel; return; }
         if (file.size > maxBytes) {
             input.value = '';
-            preview.src = original;
+            show(null);
             nameEl.textContent = 'File is larger than ' + input.dataset.maxMb + ' MB';
             nameEl.classList.add('has-error');
             return;
         }
-        nameEl.textContent = file.name;
+        nameEl.textContent = file.name + ' (preview, click Save to keep)';
         nameEl.classList.add('has-file');
-        preview.src = URL.createObjectURL(file);
+        show(URL.createObjectURL(file));
     });
 });
 

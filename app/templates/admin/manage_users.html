@@ -9,12 +9,12 @@
     </div>
 </div>
 
-<div class="row g-4 intel-fade-in" style="animation-delay: 0.1s;">
+<div class="row g-4 intel-fade-in reg-page" style="animation-delay: 0.1s;">
     {% if current_user.role == 'super_admin' %}
     <!-- Staff Matrix -->
     <div class="col-12">
-        <div class="bg-white border" style="border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
-            <div class="p-3 border-bottom d-flex justify-content-between align-items-center" style="background: #FDFDFD;">
+        <div class="bg-white border reg-card" style="border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
+            <div class="p-3 border-bottom d-flex justify-content-between align-items-center reg-head" style="background: #FDFDFD;">
                 <div class="d-flex align-items-center">
                     <div class="bg-primary bg-opacity-10 text-primary rounded-circle d-flex align-items-center justify-content-center me-2" style="width: 32px; height: 32px;">
                         <i class="bi bi-shield-lock" style="font-size: 0.85rem;"></i>
@@ -75,8 +75,8 @@
 
     <!-- Customer Grid -->
     <div class="col-12">
-        <div class="bg-white border" style="border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
-            <div class="p-3 border-bottom d-flex justify-content-between align-items-center bg-light">
+        <div class="bg-white border reg-card" style="border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
+            <div class="p-3 border-bottom d-flex justify-content-between align-items-center bg-light reg-head">
                 <div class="d-flex align-items-center">
                     <div class="bg-secondary bg-opacity-10 text-secondary rounded-circle d-flex align-items-center justify-content-center me-2" style="width: 32px; height: 32px;">
                         <i class="bi bi-people" style="font-size: 0.85rem;"></i>
@@ -84,13 +84,13 @@
                     <h6 class="fw-bold text-dark mb-0" style="font-size: 0.8rem; letter-spacing: 0.05em; text-transform: uppercase;">Subscriber Index</h6>
                 </div>
                 <div class="d-flex align-items-center">
-                    <form action="{{ url_for('admin.manage_users') }}" method="GET" class="d-flex align-items-center mb-0 me-3">
+                    <form action="{{ url_for('admin.manage_users') }}" method="GET" class="d-flex align-items-center mb-0 me-3 reg-search" onsubmit="return false;">
                         <div class="input-group input-group-sm shadow-sm" style="width: 250px;">
                             <span class="input-group-text bg-white border-end-0 text-muted"><i class="bi bi-search"></i></span>
-                            <input type="text" name="q" value="{{ q }}" class="form-control border-start-0 ps-0 bg-white text-dark" placeholder="Search subscribers...">
+                            <input type="text" id="subscriberSearch" name="q" value="{{ q }}" class="form-control border-start-0 ps-0 bg-white text-dark" placeholder="Search subscribers..." autocomplete="off">
                         </div>
                     </form>
-                    <span class="badge bg-white text-secondary border rounded-pill fw-bold" style="font-size: 0.65rem; letter-spacing: 0.02em;">COUNT: {{ pagination.total }}</span>
+                    <span class="badge bg-white text-secondary border rounded-pill fw-bold reg-count" id="subscriberCount" style="font-size: 0.65rem; letter-spacing: 0.02em;">COUNT: {{ pagination.total }}</span>
                 </div>
             </div>
 
@@ -108,9 +108,9 @@
                             <th class="text-end pe-4 text-muted fw-bold border-bottom py-3" style="font-size: 0.65rem; letter-spacing: 0.06em; text-transform: uppercase;">Actions</th>
                         </tr>
                     </thead>
-                    <tbody>
+                    <tbody id="subscriberRows">
                         {% for user in customers %}
-                        <tr class="border-bottom">
+                        <tr class="border-bottom subscriber-row" data-search="{{ (user.name ~ ' ' ~ user.email ~ ' ' ~ (user.company.name if user.company else '') ~ ' ' ~ (user.mobile or '') ~ ' ' ~ (user.erp_customer_code or '') ~ ' ' ~ user.status) | lower }}">
                             <td class="ps-4 py-3">
                                 <div class="d-flex align-items-center">
                                     <div class="bg-light text-secondary border d-flex align-items-center justify-content-center fw-bold rounded-circle me-3" style="width: 32px; height: 32px; font-size: 0.75rem;">
@@ -164,14 +164,89 @@
                             </td>
                         </tr>
                         {% endfor %}
+                        <tr id="subscriberNoResults" style="display:none;">
+                            <td colspan="8" class="text-center text-muted py-4">No subscribers match your search.</td>
+                        </tr>
                     </tbody>
                 </table>
             </div>
 
-            <div class="px-3 border-top bg-light rounded-bottom">
+            <div class="px-3 border-top bg-light rounded-bottom reg-head" id="subscriberPagination">
                 {{ render_pagination(pagination, 'admin.manage_users') }}
             </div>
         </div>
     </div>
 </div>
+
+<style>
+/* Dark-mode support: reuse the global theme tokens so these cards flip with the theme */
+html[data-color-scheme='dark'] .reg-page .reg-card {
+    background: var(--glass-bg) !important;
+    border-color: var(--glass-border) !important;
+}
+html[data-color-scheme='dark'] .reg-page .reg-head {
+    background: rgba(255, 255, 255, 0.03) !important;
+    border-color: var(--glass-border) !important;
+}
+html[data-color-scheme='dark'] .reg-page thead tr { background: rgba(255, 255, 255, 0.03); }
+html[data-color-scheme='dark'] .reg-page .text-dark { color: var(--text-primary) !important; }
+html[data-color-scheme='dark'] .reg-page .table { color: var(--text-primary); }
+html[data-color-scheme='dark'] .reg-page .table td,
+html[data-color-scheme='dark'] .reg-page .table th,
+html[data-color-scheme='dark'] .reg-page .border-bottom,
+html[data-color-scheme='dark'] .reg-page .border-top { border-color: var(--glass-border) !important; }
+html[data-color-scheme='dark'] .reg-page .table-hover tbody tr:hover { background: rgba(255, 255, 255, 0.04); }
+html[data-color-scheme='dark'] .reg-page .reg-search .input-group-text,
+html[data-color-scheme='dark'] .reg-page .reg-search .form-control {
+    background: var(--glass-bg) !important;
+    color: var(--text-primary) !important;
+    border-color: var(--glass-border) !important;
+}
+html[data-color-scheme='dark'] .reg-page .reg-search .form-control::placeholder { color: var(--text-muted); }
+html[data-color-scheme='dark'] .reg-page .reg-count,
+html[data-color-scheme='dark'] .reg-page .btn-white {
+    background: var(--glass-bg) !important;
+    color: var(--text-primary) !important;
+    border-color: var(--glass-border) !important;
+}
+/* Light mode: remove the red focus ring, use the accent colour instead */
+.reg-search .form-control:focus,
+.reg-search .input-group:focus-within .form-control,
+.reg-search .input-group:focus-within .input-group-text {
+    border-color: var(--primary-color);
+    box-shadow: none;
+}
+</style>
+
+<script>
+// Instant client-side filtering of the subscriber table: filters on every keystroke,
+// no page reload. Matches name, email, company, mobile, ERP code and status.
+(function () {
+    var input = document.getElementById('subscriberSearch');
+    if (!input) return;
+    var rows = Array.prototype.slice.call(document.querySelectorAll('#subscriberRows .subscriber-row'));
+    var noResults = document.getElementById('subscriberNoResults');
+    var countEl = document.getElementById('subscriberCount');
+    var pager = document.getElementById('subscriberPagination');
+    var total = rows.length;
+
+    function apply() {
+        var q = input.value.trim().toLowerCase();
+        var shown = 0;
+        for (var i = 0; i < rows.length; i++) {
+            var match = !q || rows[i].dataset.search.indexOf(q) !== -1;
+            rows[i].style.display = match ? '' : 'none';
+            if (match) shown++;
+        }
+        if (noResults) noResults.style.display = shown ? 'none' : '';
+        if (countEl) countEl.textContent = 'COUNT: ' + (q ? shown + ' / ' + total : total);
+        // Pagination only applies to the unfiltered list, so hide it while searching
+        if (pager) pager.style.display = q ? 'none' : '';
+    }
+
+    input.addEventListener('input', apply);
+    input.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+    if (input.value) apply();
+})();
+</script>
 {% endblock %}
