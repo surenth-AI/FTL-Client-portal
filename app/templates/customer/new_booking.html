@@ -2714,7 +2714,7 @@
                 // Package options load asynchronously; set now and remember so
                 // loadBookingLookups() can re-apply it once the options exist.
                 window.__pendingPackage = q.packageType;
-                pkgEl.value = q.packageType;
+                setPackageValue(pkgEl, q.packageType);
             }
 
             const goodsEl = document.getElementById(`${itemId}-goods`);
@@ -3260,6 +3260,22 @@
                 bkPackageTypes.map(p => `<option value="${p.code}">${(p.name || p.code)}</option>`).join('');
             if (cur) sel.value = cur;
         }
+        // Select a package in the dropdown tolerantly: match by code, then by name.
+        // If the quote's package code is not in the standard list (e.g. the ERP returns
+        // 'ZR' while the list has BG/BX/CR/DR/PX), add it so the quote value still shows.
+        function setPackageValue(sel, code) {
+            if (!sel || !code) return;
+            const want = String(code).trim();
+            if (!want) return;
+            const wantU = want.toUpperCase();
+            let opt = Array.from(sel.options).find(o => o.value.toUpperCase() === wantU)
+                   || Array.from(sel.options).find(o => (o.textContent || '').trim().toUpperCase() === wantU);
+            if (!opt) {
+                opt = new Option(want, want);
+                sel.add(opt);
+            }
+            sel.value = opt.value;
+        }
         async function loadBookingLookups() {
             try {
                 const r = await fetch('/customer/api/lookups');
@@ -3270,7 +3286,7 @@
                 document.querySelectorAll('.bk-package-select').forEach(fillPackageOptions);
                 if (window.__pendingPackage) {
                     const firstPkg = document.querySelector('.bk-package-select');
-                    if (firstPkg) firstPkg.value = window.__pendingPackage;
+                    if (firstPkg) setPackageValue(firstPkg, window.__pendingPackage);
                 }
                 const inc = document.getElementById('bookingIncoterm');
                 if (inc) {
