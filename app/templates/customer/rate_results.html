@@ -954,7 +954,7 @@
                                 more</a>
                             {% endif %}
                         </div>
-                        <a href="{{ url_for('customer.new_booking') }}" class="btn btn-book w-100" style="text-decoration:none; display:inline-block; text-align:center; padding:0.6rem;">Book →</a>
+                        <a href="{{ url_for('customer.new_booking') }}?quote_id={{ (res.rate.id or query.api_quotation_id or query.quote_id) | string | urlencode }}" class="btn btn-book w-100" style="text-decoration:none; display:inline-block; text-align:center; padding:0.6rem;">Book →</a>
                     </div>
                 </div>
                 <div class="offer-footer">
@@ -1061,7 +1061,7 @@
                     <td class="price-cell">{{ res.quotation_currency or '' }} {{ "%.2f"|format(res.total_cost) }}</td>
                     <td style="display:flex; gap:0.5rem; align-items:center; justify-content: flex-end;"
                         onclick="event.stopPropagation();">
-                        <a href="{{ url_for('customer.new_booking') }}" class="btn btn-book" style="padding: 0.5rem 1rem; width: auto; text-decoration:none;">Book</a>
+                        <a href="{{ url_for('customer.new_booking') }}?quote_id={{ (res.rate.id or query.api_quotation_id or query.quote_id) | string | urlencode }}" class="btn btn-book" style="padding: 0.5rem 1rem; width: auto; text-decoration:none;">Book</a>
                     </td>
                 </tr>
                 <tr id="table-bd-{{ loop.index }}" class="table-breakdown-row" style="display: none;">

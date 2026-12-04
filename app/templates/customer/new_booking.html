@@ -2681,7 +2681,15 @@
                     crd.value = q.readyDate;
                 }
             }
-            
+
+            // Prefill incoterm. The incoterm options load asynchronously, so also remember the
+            // value for loadBookingLookups() to re-apply once the options exist.
+            if (q.incoterms) {
+                window.__pendingIncoterm = q.incoterms;
+                const incEl = document.getElementById('bookingIncoterm');
+                if (incEl) incEl.value = q.incoterms;
+            }
+
             await fetchRealSchedules();
             
             // Update route section label
@@ -3257,6 +3265,7 @@
                     inc.innerHTML = '<option value="">Select incoterm</option>' +
                         bkIncoterms.map(i => `<option value="${i.code}">${(i.name || i.code)}</option>`).join('');
                     if (cur) inc.value = cur;
+                    else if (window.__pendingIncoterm) inc.value = window.__pendingIncoterm;
                 }
             } catch (e) { console.error('booking lookups failed', e); }
         }
