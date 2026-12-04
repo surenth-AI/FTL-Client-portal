@@ -1255,6 +1255,40 @@ def api_quote_details(quote_id):
 
     local_booking = get_booking_safely(ref)
 
+    # Fallback: a fresh rate search is not saved as a local Booking and the ERP GET may not
+    # return it yet. Prefill from the search criteria the user just entered (held in session).
+    if not api_quote and not local_booking:
+        sq = session.get('search_query') or {}
+        sq_ref = str(sq.get('quote_id') or sq.get('api_quotation_id') or '').strip()
+        if sq and sq_ref and sq_ref == ref:
+            s_cargo = []
+            for c in (sq.get('cargo_items') or []):
+                imo = c.get('imo') if isinstance(c.get('imo'), dict) else {}
+                un = imo.get('un')
+                klass = imo.get('class')
+                s_cargo.append({
+                    'pieces': c.get('pieceCount', 1),
+                    'packageType': c.get('packageType') or '',
+                    'goodsType': 'HAZARDOUS' if c.get('isHazardous') else 'GENERAL',
+                    'weight': float(c.get('weight') or 0.0),
+                    'volume': float(c.get('volume') or 0.0),
+                    'description': c.get('commodityDescription', ''),
+                    'is_imo': bool(c.get('isHazardous')),
+                    'imo_un': un if (un and un != 'string') else '',
+                    'imo_class': klass if (klass and klass != 'string') else '',
+                })
+            return jsonify({
+                'quote_ref': sq_ref,
+                'origin': sq.get('origin', ''),
+                'destination': sq.get('destination', ''),
+                'origin_country': _parse_cc(sq.get('origin', '')),
+                'destination_country': _parse_cc(sq.get('destination', '')),
+                'service_type': _service_type_label(sq.get('service_type', '')),
+                'incoterm': sq.get('incoterm', '') or '',
+                'cargo_ready_date': str(sq.get('cargo_ready_date') or '')[:10],
+                'cargo': s_cargo,
+            })
+
     if not api_quote and not local_booking:
         return jsonify({'error': 'Quote not found'}), 404
 
