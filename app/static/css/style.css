@@ -20,6 +20,9 @@
     --card-shadow: none;
     --sidebar-width: 230px;
     --topbar-height: 64px;
+    /* Whole-UI compaction. The body is zoomed by this factor, so full-height
+       elements (the fixed sidebar) must divide by it to still fill the screen. */
+    --ui-zoom: 0.8;
 }
 
 /* Dynamic Theme System Overrides (Driven by Settings) */
@@ -54,6 +57,8 @@ body {
     line-height: 1.5;
     letter-spacing: -0.011em;
     -webkit-font-smoothing: antialiased;
+    /* Render the whole UI more compact, so 100% browser zoom looks like ~80%. */
+    zoom: var(--ui-zoom);
 }
 
 h1, h2, h3, h4, h5, h6 {
@@ -290,7 +295,8 @@ h1, h2, h3, h4, h5, h6 {
     width: var(--sidebar-width);
     background: #ffffff;
     border-right: 1px solid #edf2f7;
-    height: 100vh;
+    /* Divide by the zoom so the zoomed sidebar still spans the full viewport height */
+    height: calc(100vh / var(--ui-zoom));
     position: fixed;
     left: 0;
     top: 0;
@@ -302,10 +308,25 @@ h1, h2, h3, h4, h5, h6 {
     transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
+/* Sidebar brand: centre the logo, make it prominent, and keep tight spacing around it */
+.sidebar-logo-wrap {
+    margin-top: -0.75rem;
+    margin-bottom: 0;
+}
+.sidebar .navbar-logo {
+    display: block;
+    margin: 0 auto;
+    width: auto;
+    height: auto;
+    max-width: 200px;
+    max-height: 84px;
+    object-fit: contain;
+}
+
 .sidebar-nav {
     list-style: none;
     padding: 0;
-    margin: 1.5rem 0;
+    margin: 0.25rem 0 1.5rem;
     flex-grow: 1;
 }
 

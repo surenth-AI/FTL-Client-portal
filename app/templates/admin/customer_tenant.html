@@ -1,0 +1,96 @@
+{% extends 'admin/settings/_layout.html' %}
+
+{% block page_title %}{{ tenant.name }}{% endblock %}
+{% block title %}{{ tenant.name }} · Customers{% endblock %}
+{% block page_icon %}{{ 'bi-question-circle' if tenant.is_unassigned else 'bi-building' }}{% endblock %}
+{% block page_description %}
+    {{ tenant.branch_count }} branch{{ '' if tenant.branch_count == 1 else 'es' }} ·
+    {{ tenant.account_count }} account{{ '' if tenant.account_count == 1 else 's' }} ·
+    {{ tenant.user_count }} user{{ '' if tenant.user_count == 1 else 's' }}
+{% endblock %}
+{% block breadcrumb_icon %}bi-people{% endblock %}
+{% block breadcrumb_root %}<span><a href="{{ url_for('admin.customers') }}" class="text-reset text-decoration-none">Customers</a></span>{% endblock %}
+
+{% block headbar_actions %}
+<a href="{{ url_for('admin.customers') }}" class="btn btn-settings-ghost"><i class="bi bi-arrow-left"></i> Back</a>
+{% endblock %}
+
+{% block section_tabs %}{% endblock %}
+
+{% block body_wrapper %}
+<!-- Branches -->
+<section class="settings-card">
+    <div class="settings-card-header">
+        <div>
+            <h6 class="settings-card-title">Branches</h6>
+            <p class="settings-card-desc">Forwarder offices grouped under this tenant.</p>
+        </div>
+        <span class="settings-pill neutral">{{ tenant.branch_count }}</span>
+    </div>
+    {% if tenant.branches %}
+    {% for b in tenant.branches %}
+    <div class="settings-row">
+        <div>
+            <div class="settings-row-label">{{ b.name }}</div>
+            <p class="settings-row-help">Branch ID <span class="font-monospace">{{ b.id }}</span>{% if b.call_name %} · {{ b.call_name }}{% endif %}</p>
+        </div>
+        <div class="d-flex align-items-center">
+            <span class="settings-pill neutral">{{ b.country_code or '—' }}</span>
+        </div>
+    </div>
+    {% endfor %}
+    {% else %}
+    <div class="settings-card-body text-muted">No branches grouped under this tenant yet.</div>
+    {% endif %}
+</section>
+
+<!-- Accounts -->
+<section class="settings-card">
+    <div class="settings-card-header">
+        <div>
+            <h6 class="settings-card-title">Accounts</h6>
+            <p class="settings-card-desc">ERP customer accounts belonging to this tenant.</p>
+        </div>
+        <span class="settings-pill neutral">{{ tenant.account_count }}</span>
+    </div>
+    <div class="settings-card-body">
+        {% for acc in tenant.account_ids %}
+            <span class="settings-pill neutral font-monospace me-1 mb-1">{{ acc }}</span>
+        {% else %}
+            <span class="text-muted">No accounts mapped.</span>
+        {% endfor %}
+    </div>
+</section>
+
+<!-- Users -->
+<section class="settings-card">
+    <div class="settings-card-header">
+        <div>
+            <h6 class="settings-card-title">Users</h6>
+            <p class="settings-card-desc">People who sign in under this tenant.</p>
+        </div>
+        <span class="settings-pill neutral">{{ tenant.user_count }}</span>
+    </div>
+    {% if tenant.users %}
+    {% for u in tenant.users %}
+    <div class="settings-row">
+        <div>
+            <div class="settings-row-label">{{ u.name }}</div>
+            <p class="settings-row-help">{{ u.email }}</p>
+        </div>
+        <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap">
+            <div class="d-flex align-items-center gap-2">
+                <span class="settings-pill {{ 'success' if u.role == 'customer_admin' else 'neutral' }}">
+                    {{ 'Customer admin' if u.role == 'customer_admin' else 'Customer' }}
+                </span>
+                <span class="text-muted" style="font-size:.76rem;">{{ u.status }}</span>
+            </div>
+            <a href="{{ url_for('admin.edit_user', user_id=u.id) }}" class="btn btn-settings-outline">Manage</a>
+        </div>
+    </div>
+    {% endfor %}
+    {% else %}
+    <div class="settings-card-body text-muted">No users under this tenant.</div>
+    {% endif %}
+</section>
+{% endblock %}

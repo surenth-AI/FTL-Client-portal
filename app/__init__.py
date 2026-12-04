@@ -27,6 +27,7 @@ def _get_cached_global_settings():
                 _settings_cache['data'] = {
                     'theme_color': settings.theme_color or 'blue',
                     'logo_path': settings.logo_path or 'img/logo.png',
+                    'favicon_path': settings.favicon_path or '',
                     'login_banner_path': settings.login_banner_path or 'img/login_hero.png',
                     'default_layout': settings.default_layout or 'sidebar',
                     'typography': settings.typography or 'Inter',
@@ -39,6 +40,7 @@ def _get_cached_global_settings():
                 _settings_cache['data'] = {
                     'theme_color': 'blue',
                     'logo_path': 'img/logo.png',
+                    'favicon_path': '',
                     'login_banner_path': 'img/login_hero.png',
                     'default_layout': 'sidebar',
                     'typography': 'Inter',
@@ -51,6 +53,7 @@ def _get_cached_global_settings():
             return {
                 'theme_color': 'blue',
                 'logo_path': 'img/logo.png',
+                'favicon_path': '',
                 'login_banner_path': 'img/login_hero.png',
                 'default_layout': 'sidebar',
                 'typography': 'Inter',
@@ -71,7 +74,7 @@ def clear_settings_cache():
 
 # Customer overrides, cached per customer ID: {group_id: (expires_at, {field: value})}
 _group_settings_cache = {}
-_GROUP_DISPLAY_FIELDS = ('theme_color', 'logo_path', 'default_layout', 'typography', 'terms_conditions_url',
+_GROUP_DISPLAY_FIELDS = ('theme_color', 'logo_path', 'favicon_path', 'default_layout', 'typography', 'terms_conditions_url',
                          'company_name', 'company_address', 'company_phone', 'incoterm_rules', 'door_countries')
 
 
@@ -190,6 +193,7 @@ def create_app(config_class=Config):
 
             # Safe self-healing for SMTP columns
             for col, col_type in [
+                ('favicon_path', 'VARCHAR(255) NULL'),
                 ('smtp_server', 'VARCHAR(255) NULL'),
                 ('smtp_port', 'INTEGER DEFAULT 587'),
                 ('smtp_user', 'VARCHAR(255) NULL'),
@@ -197,7 +201,13 @@ def create_app(config_class=Config):
                 ('receiver_email', 'VARCHAR(255) NULL'),
                 ('typography', "VARCHAR(100) DEFAULT 'Inter'"),
                 ('incoterm_rules', 'TEXT NULL'),
-                ('branch_notifications', 'TEXT NULL')
+                ('branch_notifications', 'TEXT NULL'),
+                ('booking_transport_mode', 'VARCHAR(20) NULL'),
+                ('booking_equipment_type', 'VARCHAR(20) NULL'),
+                ('booking_cargo_classification', 'VARCHAR(20) NULL'),
+                ('booking_movement_lcl', 'VARCHAR(20) NULL'),
+                ('booking_movement_fcl', 'VARCHAR(20) NULL'),
+                ('booking_payment_method', 'VARCHAR(20) NULL')
             ]:
                 try:
                     db.session.execute(db.text(f"ALTER TABLE system_setting ADD {col} {col_type};"))
@@ -205,8 +215,42 @@ def create_app(config_class=Config):
                 except Exception:
                     db.session.rollback()
 
+            # Booking defaults + party columns for customer_setting / booking (deploy parity)
+            for tbl, col, col_type in [
+                ('customer_setting', 'booking_transport_mode', 'VARCHAR(20) NULL'),
+                ('customer_setting', 'booking_equipment_type', 'VARCHAR(20) NULL'),
+                ('customer_setting', 'booking_cargo_classification', 'VARCHAR(20) NULL'),
+                ('customer_setting', 'booking_movement_lcl', 'VARCHAR(20) NULL'),
+                ('customer_setting', 'booking_movement_fcl', 'VARCHAR(20) NULL'),
+                ('customer_setting', 'booking_payment_method', 'VARCHAR(20) NULL'),
+                ('booking', 'special_instructions', 'VARCHAR(MAX) NULL'),
+                ('booking', 'shipper_company', 'VARCHAR(200) NULL'),
+                ('booking', 'shipper_contact', 'VARCHAR(150) NULL'),
+                ('booking', 'shipper_address', 'VARCHAR(MAX) NULL'),
+                ('booking', 'shipper_email', 'VARCHAR(150) NULL'),
+                ('booking', 'shipper_phone', 'VARCHAR(50) NULL'),
+                ('booking', 'consignee_company', 'VARCHAR(200) NULL'),
+                ('booking', 'consignee_contact', 'VARCHAR(150) NULL'),
+                ('booking', 'consignee_address', 'VARCHAR(MAX) NULL'),
+                ('booking', 'consignee_email', 'VARCHAR(150) NULL'),
+                ('booking', 'consignee_phone', 'VARCHAR(50) NULL'),
+                ('booking', 'notify_company', 'VARCHAR(200) NULL'),
+                ('booking', 'notify_email', 'VARCHAR(150) NULL'),
+            ]:
+                try:
+                    db.session.execute(db.text(f"ALTER TABLE {tbl} ADD {col} {col_type};"))
+                    db.session.commit()
+                except Exception:
+                    db.session.rollback()
+
             try:
                 db.session.execute(db.text("ALTER TABLE customer_setting ADD branch_notifications TEXT NULL;"))
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+
+            try:
+                db.session.execute(db.text("ALTER TABLE customer_setting ADD favicon_path VARCHAR(255) NULL;"))
                 db.session.commit()
             except Exception:
                 db.session.rollback()
@@ -279,10 +323,13 @@ def create_app(config_class=Config):
         door_countries = settings_data.get('door_countries')
         
         logo_url = url_for('static', filename=logo)
+        favicon = settings_data.get('favicon_path') or ''
+        favicon_url = url_for('static', filename=favicon) if favicon else ''
         banner_url = url_for('static', filename=banner) if banner else url_for('static', filename='img/login_hero.png')
         return {
             'system_theme': theme,
             'system_logo_url': logo_url,
+            'system_favicon_url': favicon_url,
             'system_banner_url': banner_url,
             'system_layout': layout,
             'system_typography': typography,

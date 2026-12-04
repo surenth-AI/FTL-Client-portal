@@ -1626,6 +1626,12 @@ html[data-color-scheme='dark'] .rates-view-content {
                                 id="servicesActionBtn"> Get Quotes</button>
                         </div>
 
+                        <div id="quoteErrorBanner" role="alert" style="display:none; align-items:flex-start; gap:0.75rem; margin:0 0 1rem; padding:0.75rem 1rem; border:1px solid #f5c2c7; border-radius:8px; background:#f8d7da; color:#842029; font-size:0.85rem;">
+                            <i class="bi bi-exclamation-triangle-fill" style="margin-top:2px;"></i>
+                            <span id="quoteErrorText" style="flex:1;"></span>
+                            <button type="button" onclick="hideQuoteError()" aria-label="Close" style="border:none; background:none; color:inherit; font-size:1.1rem; line-height:1; cursor:pointer; padding:0;">&times;</button>
+                        </div>
+
                         <!-- Terms -->
                         <div class="terms-section">
                             <div class="form-grid" style="grid-template-columns: repeat(3, 1fr);">
@@ -1663,7 +1669,11 @@ html[data-color-scheme='dark'] .rates-view-content {
                             </div>
                         </div>
 
-                        <!-- Charges Inclusion -->
+                        {# Included in Quote: hidden because these ticks are never sent to the server
+                           or the ERP (the inputs have no name) and the results page shows every
+                           charge regardless. To bring it back, remove this comment wrapper. The
+                           JavaScript (updateChargeInclusions, updateChargeStatus, history restore)
+                           is still in the page and copes with the section being absent.
                         <div class="charges-section">
                             <h3 class="section-subtitle">Included in Quote</h3>
                             <div class="charges-inline">
@@ -1686,14 +1696,21 @@ html[data-color-scheme='dark'] .rates-view-content {
                                 </div>
                             </div>
                         </div>
+                        #}
 
-                        <!-- Additional Services -->
+                        {# Additional Services: hidden until the ERP returns which services are
+                           available for a lane (see the quote request test: the response has no
+                           services data yet). To bring it back, remove this comment wrapper.
+                           The JavaScript (renderVasServices, toggleService, the insurance, pickup
+                           and delivery handlers) is still in the page and copes with the section
+                           being absent, so no other change is needed.
                         <div class="additional-services-section">
                             <h3 class="section-subtitle">Additional Services (Optional)</h3>
                             <div class="services-grid" id="vasGrid">
                                 <!-- Dynamically populated by JS -->
                             </div>
                         </div>
+                        #}
                     </div>
                 </div>
             </div>
@@ -1879,7 +1896,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             updateAvailableIncoterms();
             updateAllCargoPackageTypes();
             updateAllCargoUOMs();
-            renderVasServices();
+            // Defined inside saveRoute(), so it only exists once step 1 has been saved;
+            // until then the services are drawn by saveRoute itself.
+            if (typeof window.renderVasServices === 'function') window.renderVasServices();
         }
     } catch (e) {
         console.error("Failed to load lookup APIs:", e);
@@ -2769,13 +2788,8 @@ async function filterLocations(locationType) {
             const vasGrid = document.getElementById('vasGrid');
             if (!vasGrid) return;
             
-            // If vasTypes is empty, use fallback defaults so user can select services
-            const listToRender = (vasTypes && vasTypes.length > 0) ? vasTypes : [
-                { code: 'INS', name: 'Cargo Insurance' },
-                { code: 'PICKUP', name: 'Door Pickup' },
-                { code: 'DELIVERY', name: 'Door Delivery' },
-                { code: 'CUSTOMS', name: 'Customs Clearance' }
-            ];
+            // Services come only from the ERP service list. No list, no services.
+            const listToRender = Array.isArray(vasTypes) ? vasTypes : [];
 
             vasGrid.innerHTML = listToRender.map((vas, idx) => {
                 const isInsurance = vas.name.toLowerCase().includes('insurance');
@@ -2802,8 +2816,6 @@ async function filterLocations(locationType) {
                                     <label class="form-label" style="font-size: 0.8rem;">Currency</label>
                                     <select class="form-select" id="insuranceCurrency" name="insurance_currency">
                                         <option value="USD">USD</option>
-                                        <option value="EUR">EUR</option>
-                                        <option value="GBP">GBP</option>
                                     </select>
                                 </div>
                             </div>
@@ -2856,6 +2868,8 @@ async function filterLocations(locationType) {
                 `;
             }).join('');
         }
+        // The lookup loader (a separate scope) redraws the services once the ERP list arrives.
+        window.renderVasServices = renderVasServices;
 
         // Render dynamic VAS types in route details
         renderVasServices();
@@ -2871,6 +2885,24 @@ async function filterLocations(locationType) {
     }
 
         let currentMatchedRule = null;
+        let lastMatchedRuleKey = null;      // which rule(s) matched last time, to spot a change
+        let incotermChosenByUser = false;   // true once the customer picks an Incoterm themselves
+
+        // Show only the given Incoterms (null = show all). Hidden options are also disabled,
+        // because some browsers ignore display:none on <option>.
+        function setVisibleIncoterms(select, allowedSet) {
+            for (const opt of select.options) {
+                if (!opt.value) continue; // keep the "Select incoterm" placeholder
+                const visible = !allowedSet || allowedSet.has(opt.value);
+                opt.style.display = visible ? '' : 'none';
+                opt.disabled = !visible;
+            }
+        }
+
+        document.getElementById('incoterm')?.addEventListener('change', function (e) {
+            // Only a real click counts; changes made by the page itself are not trusted events.
+            if (e.isTrusted) incotermChosenByUser = !!this.value;
+        });
 
         function updateAvailableIncoterms() {
             currentMatchedRule = null;
@@ -2888,9 +2920,8 @@ async function filterLocations(locationType) {
 
             // If no rules are defined, show all options and skip enforcement
             if (!DYNAMIC_INCOTERM_RULES || !DYNAMIC_INCOTERM_RULES.rules || DYNAMIC_INCOTERM_RULES.rules.length === 0) {
-                for (let i = 0; i < options.length; i++) {
-                    options[i].style.display = '';
-                }
+                setVisibleIncoterms(incotermSelect, null);
+                lastMatchedRuleKey = null;
                 return;
             }
 
@@ -2907,12 +2938,11 @@ async function filterLocations(locationType) {
                 }
             }
 
-            // If no rule matches, fallback to allowing all options
+            // If no rule matches, every Incoterm is offered and nothing is preselected
             if (matchedRules.length === 0) {
                 currentMatchedRule = null;
-                for (let i = 0; i < options.length; i++) {
-                    options[i].style.display = '';
-                }
+                setVisibleIncoterms(incotermSelect, null);
+                lastMatchedRuleKey = null;
                 return;
             }
 
@@ -2930,13 +2960,29 @@ async function filterLocations(locationType) {
             // Set currentMatchedRule to the first match for freight terms fallback
             currentMatchedRule = matchedRules[0];
             
-            // Show all terms returned from API in UI without hiding or filtering
-            for (let i = 0; i < options.length; i++) {
-                options[i].style.display = '';
+            // Offer only the Incoterms the matching rule(s) allow. A rule that allows none
+            // offers none, as the admin screen warns.
+            setVisibleIncoterms(incotermSelect, allowedSet);
+
+            const ruleKey = JSON.stringify(matchedRules);
+            const ruleChanged = ruleKey !== lastMatchedRuleKey;
+            lastMatchedRuleKey = ruleKey;
+            const before = incotermSelect.value;
+
+            // A choice the new rule does not allow is cleared, even if the customer made it.
+            if (incotermSelect.value && !allowedSet.has(incotermSelect.value)) {
+                incotermSelect.value = '';
+                incotermChosenByUser = false;
             }
 
-            if (!incotermSelect.value && primaryDef) {
+            // Apply the rule's default when the field is empty, or when the matching rule
+            // changed and the customer has not picked an Incoterm themselves.
+            if (primaryDef && allowedSet.has(primaryDef) &&
+                (!incotermSelect.value || (ruleChanged && !incotermChosenByUser))) {
                 incotermSelect.value = primaryDef;
+            }
+
+            if (incotermSelect.value !== before) {
                 incotermSelect.dispatchEvent(new Event('change'));
             }
         }
@@ -3504,31 +3550,11 @@ async function filterLocations(locationType) {
                 return;
             }
 
-            // Auto-select Freight terms based on Incoterm or configured rule
+            // Freight Terms come only from the admin Incoterm rule that matches this search.
+            // No rule, or a rule without a Freight Term: nothing is preselected.
             const freightTerms = document.getElementById('freightTerms');
             if (currentMatchedRule && currentMatchedRule.freightTerm) {
                 freightTerms.value = currentMatchedRule.freightTerm;
-            } else {
-                if (['CFR', 'DPU', 'DAP'].includes(incoterm)) {
-                    freightTerms.value = 'prepaid';
-                } else if (['FOB', 'FCA', 'EXW'].includes(incoterm)) {
-                    freightTerms.value = 'collect';
-                }
-            }
-
-            // Auto-trigger Door Delivery / Door Pickup services
-            if (incoterm === 'DAP') {
-                const destCheckbox = document.getElementById('service4');
-                if (destCheckbox && !destCheckbox.checked) {
-                    destCheckbox.checked = true;
-                    toggleDeliveryDetails();
-                }
-            } else if (incoterm === 'EXW') {
-                const originCheckbox = document.getElementById('service3');
-                if (originCheckbox && !originCheckbox.checked) {
-                    originCheckbox.checked = true;
-                    togglePickupDetails();
-                }
             }
 
             const freightCheckbox = document.getElementById('includeFreight');
@@ -3856,13 +3882,62 @@ async function filterLocations(locationType) {
                     localStorage.setItem('ftl_search_history', JSON.stringify(hist.slice(0, 5)));
                 } catch(e) { console.error('Error saving history', e); }
 
-                // Show loader or disable button if needed
-                form.submit();
+                submitQuoteSearch(form);
             } else {
                 // Inject transport_mode and service_type into hidden fields before submitting
 document.getElementById('hidden_transport_mode').value = selectedTransportMode;
 document.getElementById('hidden_service_type').value = selectedCargoType;
 document.getElementById('wizardSearchForm').submit();
+            }
+        }
+
+        function showQuoteError(message) {
+            document.getElementById('quoteErrorText').textContent = message;
+            document.getElementById('quoteErrorBanner').style.display = 'flex';
+            const panel = document.getElementById('servicesPanel');
+            if (panel && !panel.classList.contains('open')) togglePanel('services');
+            if (/cargo ready date/i.test(message)) {
+                const d = document.getElementById('cargoReadyDate');
+                if (d) { d.style.borderColor = '#dc3545'; d.focus(); }
+            }
+            document.getElementById('quoteErrorBanner').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+
+        function hideQuoteError() {
+            document.getElementById('quoteErrorBanner').style.display = 'none';
+            const d = document.getElementById('cargoReadyDate');
+            if (d) d.style.borderColor = '';
+        }
+
+        // Clear the date highlight as soon as the user picks a new date.
+        document.getElementById('cargoReadyDate')?.addEventListener('change', hideQuoteError);
+
+        // Sends the search in the background so an error (for example a past cargo ready
+        // date) keeps the user on step 3 with everything they entered, instead of reloading
+        // the page into a fresh quote form.
+        async function submitQuoteSearch(form) {
+            const btn = document.getElementById('servicesActionBtn');
+            const label = btn ? btn.innerHTML : '';
+            hideQuoteError();
+            if (btn) { btn.disabled = true; btn.innerHTML = 'Getting quotes...'; }
+            try {
+                const resp = await fetch(form.action, {
+                    method: 'POST',
+                    body: new FormData(form),
+                    headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' },
+                    credentials: 'same-origin'
+                });
+                let data = null;
+                try { data = await resp.json(); } catch (e) { /* not JSON */ }
+                if (resp.ok && data && data.success) {
+                    window.location.href = data.redirect || "{{ url_for('customer.rate_results') }}";
+                    return;
+                }
+                showQuoteError((data && data.message) || 'We could not get quotes right now. Please check your details and try again.');
+            } catch (e) {
+                showQuoteError('We could not reach the server. Please check your connection and try again.');
+            } finally {
+                if (btn) { btn.disabled = false; btn.innerHTML = label; }
             }
         }
 
@@ -4117,8 +4192,10 @@ document.getElementById('wizardSearchForm').submit();
                     setCheckbox('service2', s.insurance);
                     if(s.insurance) {
                         setTimeout(() => {
-                            if(s.insuranceAmount) document.getElementById('insuranceAmount').value = s.insuranceAmount;
-                            if(s.insuranceCurrency) document.getElementById('insuranceCurrency').value = s.insuranceCurrency;
+                            const amt = document.getElementById('insuranceAmount');
+                            const cur = document.getElementById('insuranceCurrency');
+                            if (s.insuranceAmount && amt) amt.value = s.insuranceAmount;
+                            if (s.insuranceCurrency && cur) cur.value = s.insuranceCurrency;
                         }, 50);
                     }
                 }
@@ -4126,14 +4203,14 @@ document.getElementById('wizardSearchForm').submit();
                 if (s.pickup !== undefined) {
                     setCheckbox('service3', s.pickup);
                     if(s.pickup && s.pickupLocation) {
-                        setTimeout(() => document.getElementById('pickupLocation').value = s.pickupLocation, 50);
+                        setTimeout(() => { const el = document.getElementById('pickupLocation'); if (el) el.value = s.pickupLocation; }, 50);
                     }
                 }
                 
                 if (s.delivery !== undefined) {
                     setCheckbox('service4', s.delivery);
                     if(s.delivery && s.deliveryLocation) {
-                        setTimeout(() => document.getElementById('deliveryLocation').value = s.deliveryLocation, 50);
+                        setTimeout(() => { const el = document.getElementById('deliveryLocation'); if (el) el.value = s.deliveryLocation; }, 50);
                     }
                 }
             }

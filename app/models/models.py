@@ -23,6 +23,21 @@ class Company(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     users = db.relationship('User', foreign_keys='User.company_id', backref='company', lazy=True)
 
+class Tenant(db.Model):
+    """A forwarder (e.g. FTL). Created by the super admin on the Customers page.
+
+    Branches, accounts and users are still grouped under a tenant by deriving the tenant
+    from the branch name (see app/services/tenants.py). A row here lets the super admin add
+    a tenant that has no branches yet, and later give it a chosen name. It is additive: no
+    other table references it.
+    """
+    __tablename__ = 'tenant'
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(150), unique=True, nullable=False)
+    code = db.Column(db.String(50), nullable=True)
+    status = db.Column(db.String(20), default='active')  # active, inactive
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
 class UserAccountMapping(db.Model):
     __tablename__ = 'user_account_mapping'
     id = db.Column(db.Integer, primary_key=True)
@@ -133,6 +148,21 @@ class Booking(db.Model):
     customer_ref = db.Column(db.String(100), nullable=True)
     traffic_type = db.Column(db.String(50), nullable=True) # EX/IM
     api_booking_ref = db.Column(db.String(100), nullable=True)
+    special_instructions = db.Column(db.Text, nullable=True)  # free text; sent to the ERP booking
+
+    # Parties: portal-only (the ERP booking API has no fields for these)
+    shipper_company = db.Column(db.String(200), nullable=True)
+    shipper_contact = db.Column(db.String(150), nullable=True)
+    shipper_address = db.Column(db.Text, nullable=True)
+    shipper_email = db.Column(db.String(150), nullable=True)
+    shipper_phone = db.Column(db.String(50), nullable=True)
+    consignee_company = db.Column(db.String(200), nullable=True)
+    consignee_contact = db.Column(db.String(150), nullable=True)
+    consignee_address = db.Column(db.Text, nullable=True)
+    consignee_email = db.Column(db.String(150), nullable=True)
+    consignee_phone = db.Column(db.String(50), nullable=True)
+    notify_company = db.Column(db.String(200), nullable=True)
+    notify_email = db.Column(db.String(150), nullable=True)
     uuid = db.Column(db.String(100), nullable=True)
 
     
@@ -424,6 +454,7 @@ class SystemSetting(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     theme_color = db.Column(db.String(50), default='blue') # blue, green, teal, purple, orange
     logo_path = db.Column(db.String(255), default='img/logo.png')
+    favicon_path = db.Column(db.String(255), nullable=True)  # browser tab icon; none = browser default
     company_name = db.Column(db.String(255))
     company_address = db.Column(db.Text)
     company_phone = db.Column(db.String(100))
@@ -433,6 +464,15 @@ class SystemSetting(db.Model):
     terms_conditions_url = db.Column(db.String(500), nullable=True)
     incoterm_rules = db.Column(db.JSON, nullable=True)
     door_countries = db.Column(db.JSON, nullable=True)  # List of country codes where 'door' moves are allowed
+
+    # Booking defaults: ERP protocol codes used when posting a booking, chosen by an admin
+    # from the ERP code lists so nothing is hardcoded. NULL means not configured.
+    booking_transport_mode = db.Column(db.String(20), nullable=True)      # CodeLists/freighttransportmode
+    booking_equipment_type = db.Column(db.String(20), nullable=True)      # CodeLists/freighttransporttype
+    booking_cargo_classification = db.Column(db.String(20), nullable=True)  # CodeLists/cargoclassification
+    booking_movement_lcl = db.Column(db.String(20), nullable=True)        # CodeLists/movementtype (LCL)
+    booking_movement_fcl = db.Column(db.String(20), nullable=True)        # CodeLists/movementtype (FCL)
+    booking_payment_method = db.Column(db.String(20), nullable=True)      # CodeLists/paymentmethod
 
     # SMTP Configuration
     smtp_server = db.Column(db.String(255), nullable=True)
@@ -450,6 +490,7 @@ class CustomerSetting(db.Model):
     group_id = db.Column(db.String(50), unique=True, nullable=False)  # user_account_mapping.account_id
     theme_color = db.Column(db.String(50))
     logo_path = db.Column(db.String(255))
+    favicon_path = db.Column(db.String(255))
     company_name = db.Column(db.String(255))
     company_address = db.Column(db.Text)
     company_phone = db.Column(db.String(100))
@@ -458,6 +499,12 @@ class CustomerSetting(db.Model):
     terms_conditions_url = db.Column(db.String(500))
     incoterm_rules = db.Column(db.JSON)
     door_countries = db.Column(db.JSON, nullable=True)
+    booking_transport_mode = db.Column(db.String(20))
+    booking_equipment_type = db.Column(db.String(20))
+    booking_cargo_classification = db.Column(db.String(20))
+    booking_movement_lcl = db.Column(db.String(20))
+    booking_movement_fcl = db.Column(db.String(20))
+    booking_payment_method = db.Column(db.String(20))
     smtp_server = db.Column(db.String(255))
     smtp_port = db.Column(db.Integer)
     smtp_user = db.Column(db.String(255))

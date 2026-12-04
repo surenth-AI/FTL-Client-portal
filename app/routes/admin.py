@@ -181,6 +181,60 @@ def manage_users():
         
     return render_template('admin/manage_users.html', staff=staff, customers=pagination.items, pagination=pagination, q=q)
 
+@admin.route('/customers', methods=['GET', 'POST'])
+@admin_required
+@super_admin_required
+def customers():
+    """Super-admin view of tenants (forwarders). Branches, accounts and users are grouped
+    from branch names (read-only); a tenant can also be added here as a stored record."""
+    from app.services.tenants import build_tenants
+    from app.services.tenants import _tenant_key
+    from app.models.models import Tenant
+
+    if request.method == 'POST':
+        name = (request.form.get('name') or '').strip()
+        code = (request.form.get('code') or '').strip() or None
+        if not name:
+            flash('Enter a tenant name.', 'warning')
+            return redirect(url_for('admin.customers'))
+        key = _tenant_key(name)
+        try:
+            existing = Tenant.query.filter(db.func.upper(Tenant.name) == name.upper()).first()
+            clash = next((t for t in build_tenants() if not t['is_unassigned'] and t['key'] == key), None)
+            if existing or (clash and not clash['stored']):
+                flash(f'A tenant like "{name}" already exists.', 'warning')
+                return redirect(url_for('admin.customers'))
+            db.session.add(Tenant(name=name, code=code, status='active'))
+            db.session.commit()
+            flash(f'Tenant "{name}" added.', 'success')
+        except Exception as e:
+            db.session.rollback()
+            current_app.logger.error(f"Add tenant failed: {e}")
+            flash('Could not add the tenant. The tenant store may not be set up yet.', 'danger')
+        return redirect(url_for('admin.customers'))
+
+    tenants = build_tenants()
+    totals = {
+        'tenants': sum(1 for t in tenants if not t['is_unassigned']),
+        'accounts': len({a for t in tenants for a in t['account_ids']}),
+        'users': sum(t['user_count'] for t in tenants),
+    }
+    return render_template('admin/customers.html', tenants=tenants, totals=totals)
+
+
+@admin.route('/customers/<tenant_key>')
+@admin_required
+@super_admin_required
+def customer_tenant(tenant_key):
+    """One tenant (forwarder): its branches, accounts and users."""
+    from app.services.tenants import get_tenant
+    tenant = get_tenant(tenant_key)
+    if not tenant:
+        flash('Tenant not found.', 'warning')
+        return redirect(url_for('admin.customers'))
+    return render_template('admin/customer_tenant.html', tenant=tenant)
+
+
 @admin.route('/user/edit/<int:user_id>', methods=['GET', 'POST'])
 @admin_required
 @super_admin_required
@@ -366,11 +420,23 @@ def shipment_details(id):
 SETTINGS_SECTIONS = {
     'branding': 'admin/settings/branding.html',
     'appearance': 'admin/settings/appearance.html',
+    'booking': 'admin/settings/booking.html',
     'mail': 'admin/settings/mail.html',
 }
 ADMIN_ONLY_SECTIONS = {'branding', 'mail'}
+
+# Booking-default fields and the ERP code list each one is chosen from
+BOOKING_DEFAULT_FIELDS = {
+    'booking_transport_mode': 'freighttransportmode',
+    'booking_equipment_type': 'freighttransporttype',
+    'booking_cargo_classification': 'cargoclassification',
+    'booking_movement_lcl': 'movementtype',
+    'booking_movement_fcl': 'movementtype',
+    'booking_payment_method': 'paymentmethod',
+}
 ALLOWED_LOGO_EXTENSIONS = {'png', 'jpg', 'jpeg', 'svg'}
 ALLOWED_BANNER_EXTENSIONS = {'png', 'jpg', 'jpeg'}
+ALLOWED_FAVICON_EXTENSIONS = {'png', 'ico', 'svg'}
 
 
 def _is_settings_admin():
@@ -449,6 +515,14 @@ def _save_branding(target, system):
     if logo_path:
         target.logo_path = logo_path
 
+    # Browser tab icon. A timestamp in the file name makes browsers fetch the new icon
+    # instead of showing a cached one.
+    import time
+    favicon_path = _save_uploaded_image(request.files.get('favicon_file'), ALLOWED_FAVICON_EXTENSIONS,
+                                        f"{prefix}favicon_{int(time.time())}_")
+    if favicon_path:
+        target.favicon_path = favicon_path
+
     if system is None:
         # The sign-in page is shown before we know the customer, so its banner is system-wide
         banner_path = _save_uploaded_image(request.files.get('banner_file'), ALLOWED_BANNER_EXTENSIONS)
@@ -462,6 +536,12 @@ def _save_branding(target, system):
             _assign(target, field, request.form.get(field, '').strip(), system)
 
     _assign(target, 'terms_conditions_url', request.form.get('terms_conditions_url', '').strip() or None, system)
+
+
+def _save_booking(target, system):
+    """Store the booking ERP codes chosen by the admin. Empty = cleared (follow system)."""
+    for field in BOOKING_DEFAULT_FIELDS:
+        _assign(target, field, (request.form.get(field, '') or '').strip() or None, system)
 
 
 def _save_mail(target, system):
@@ -532,6 +612,8 @@ def settings(section):
                 _save_appearance(target, system)
             elif section == 'branding':
                 _save_branding(target, system)
+            elif section == 'booking':
+                _save_booking(target, system)
             elif section == 'mail':
                 _save_mail(target, system)
         except ValueError as e:
@@ -554,6 +636,18 @@ def settings(section):
         shown = effective_settings(current_user)
 
     extra_context = {}
+    if section == 'booking':
+        # Dropdown options come straight from the ERP code lists, so nothing is hardcoded.
+        from app.services.master_data import get_code_list
+        code_lists = {}
+        for list_name in set(BOOKING_DEFAULT_FIELDS.values()):
+            try:
+                code_lists[list_name] = [c.to_dict() for c in (get_code_list(list_name) or [])]
+            except Exception as e:
+                current_app.logger.warning(f"Could not load ERP code list {list_name}: {e}")
+                code_lists[list_name] = []
+        extra_context['code_lists'] = code_lists
+        extra_context['booking_field_lists'] = BOOKING_DEFAULT_FIELDS
     if section == 'mail':
         from app.services.branch_service import get_all_branches
         branches = get_all_branches()
