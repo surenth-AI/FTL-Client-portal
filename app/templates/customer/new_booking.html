@@ -2710,10 +2710,19 @@
             if (piecesEl) piecesEl.value = q.pieces;
             
             const pkgEl = document.getElementById(`${itemId}-package`);
-            if (pkgEl) pkgEl.value = q.packageType;
-            
+            if (pkgEl) {
+                // Package options load asynchronously; set now and remember so
+                // loadBookingLookups() can re-apply it once the options exist.
+                window.__pendingPackage = q.packageType;
+                pkgEl.value = q.packageType;
+            }
+
             const goodsEl = document.getElementById(`${itemId}-goods`);
-            if (goodsEl) goodsEl.value = q.goodsType;
+            if (goodsEl) {
+                // The quote's goods type is GENERAL/HAZARDOUS; the select uses commercial/hazardous.
+                goodsEl.value = (String(q.goodsType).toUpperCase() === 'HAZARDOUS') ? 'hazardous' : 'commercial';
+                if (typeof toggleItemHazmat === 'function') toggleItemHazmat(itemId);
+            }
             
             const wEl = document.getElementById(`${itemId}-weight`);
             if (wEl) wEl.value = q.weight;
@@ -3259,6 +3268,10 @@
                 bkPackageTypes = d.package_types || [];
                 bkIncoterms = d.incoterms || [];
                 document.querySelectorAll('.bk-package-select').forEach(fillPackageOptions);
+                if (window.__pendingPackage) {
+                    const firstPkg = document.querySelector('.bk-package-select');
+                    if (firstPkg) firstPkg.value = window.__pendingPackage;
+                }
                 const inc = document.getElementById('bookingIncoterm');
                 if (inc) {
                     const cur = inc.value;
