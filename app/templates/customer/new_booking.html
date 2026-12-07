@@ -2008,7 +2008,7 @@
                         <div class="terms-confirm">
                             <input type="checkbox" id="termsCheck">
                             <label for="termsCheck">I confirm the information provided is accurate and I agree to Fast
-                                Transit Line's <a href="{{ system_terms_url if system_terms_url else '#' }}" {% if system_terms_url %}target="_blank"{% endif %}>Terms &amp; Conditions</a> and <a href="{{ system_terms_url if system_terms_url else '#' }}" {% if system_terms_url %}target="_blank"{% endif %}>Booking
+                                Transit Line's <a href="#" onclick="event.preventDefault(); openTermsModal();">Terms &amp; Conditions</a> and <a href="#" onclick="event.preventDefault(); openTermsModal();">Booking
                                     Policy</a>.</label>
                         </div>
 
@@ -2743,7 +2743,20 @@
             updateDocumentRequirements();
             updateRateSummary();
             updateReview();
-            showAlert('Quote ' + ref + ' linked. Route and cargo details have been pre-filled — feel free to adjust them.');
+
+            // Open the Route panel by default so the user lands directly on the pre-filled
+            // route and defaulted sailing, and can adjust the cargo ready date if needed.
+            // No popup: mandatory details are still to be completed in the next sections.
+            ['cargo', 'details', 'parties', 'review'].forEach(p => {
+                const op = document.getElementById(p + 'Panel');
+                const os = document.getElementById(p + 'Section');
+                if (op) op.classList.remove('open');
+                if (os) os.classList.remove('active');
+            });
+            const rp = document.getElementById('routePanel');
+            const rs = document.getElementById('routeSection');
+            if (rp) rp.classList.add('open');
+            if (rs) rs.classList.add('active');
         }
     
         function changeQuote() {
@@ -3694,5 +3707,6 @@
          style="display:none;"></div>
     {% endif %}
 
+{% include 'components/terms_modal.html' %}
 
 {% endblock %}
