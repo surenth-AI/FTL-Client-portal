@@ -206,13 +206,14 @@ def post_booking_to_api(booking_id):
         booking = get_booking_safely(booking_id)
         if not booking:
             log.error(f"ERP booking post: booking {booking_id} not found")
-            return
+            return {'ok': False, 'message': 'Booking not found.'}
 
         account_id, branch_id, contact_id = _erp_ids_for_user(booking.user_id)
         missing = [n for n, v in (('account', account_id), ('branch', branch_id), ('contact', contact_id)) if not v]
         if missing:
             log.error(f"ERP booking post skipped for booking {booking.id}: no ERP {', '.join(missing)} mapped to user {booking.user_id}")
-            return
+            return {'ok': False, 'message': "Your account isn't fully set up for booking yet (missing: "
+                    + ", ".join(missing) + "). Please contact support."}
 
         # ERP protocol codes come from the admin Booking defaults, never hardcoded.
         from app.services.customer_settings import effective_settings
@@ -230,7 +231,8 @@ def post_booking_to_api(booking_id):
         missing_codes = [k for k, v in codes.items() if not v]
         if missing_codes:
             log.error(f"ERP booking post skipped for booking {booking.id}: Booking defaults not configured ({', '.join(missing_codes)}). Set them in Admin > Settings > Booking defaults.")
-            return
+            return {'ok': False, 'message': "Booking defaults are not configured ("
+                    + ", ".join(missing_codes) + "). Please contact support."}
 
         por_name, por_code = parse_location(booking.place_of_receipt or '')
         pol_name, pol_code = parse_location(booking.origin)
@@ -328,10 +330,20 @@ def post_booking_to_api(booking_id):
             booking.api_booking_ref = erp_ref or (f"ERP-ID-{erp_id}" if erp_id else None)
             db.session.commit()
             log.info(f"Booking {booking.id} posted to ERP for account {account_id}: bookingId={erp_id} bookingRef={erp_ref or '(not yet assigned)'}")
+            return {'ok': True, 'ref': erp_ref, 'erp_id': erp_id}
         else:
+            # Surface the ERP's own validation message (e.g. "trafficType is required.")
+            erp_msg = ''
+            try:
+                erp_msg = (response.json() or {}).get('message') or ''
+            except Exception:
+                erp_msg = ''
             log.error(f"ERP booking post failed for booking {booking.id} (account {account_id}): {response.status_code} {response.text[:500]}")
+            return {'ok': False, 'status': response.status_code,
+                    'message': erp_msg or f"The booking system rejected this booking ({response.status_code})."}
     except Exception as e:
         log.error(f"Error posting booking {booking_id} to ERP: {e}")
+        return {'ok': False, 'message': f"Could not reach the booking system: {e}"}
 
 @customer.route('/dashboard')
 @login_required
@@ -2794,7 +2806,19 @@ def new_booking():
                 q = int(c_qtys[i]) if i < len(c_qtys) and c_qtys[i] else 1
                 total_volume += (float(v) if v else 0.0) * q
 
-        traffic_type = (request.form.get('traffic_type') or '').upper() or _detect_traffic_type(origin, destination, branch_id)
+        # Goods description is mandatory per cargo line (the ERP rejects empty descriptions).
+        descs = request.form.getlist('item_desc[]') if service_type == 'LCL' else request.form.getlist('cont_desc[]')
+        if not descs:
+            return _fail("Please add at least one cargo item.")
+        if any(not (d or '').strip() for d in descs):
+            return _fail("Please enter a goods description for every cargo item.")
+
+        # Shipment direction: detect from the ERP lanes first, else use the user's choice.
+        # Never defaulted; if neither is available the booking is blocked.
+        traffic_type = _detect_traffic_type(origin, destination, branch_id) or (request.form.get('traffic_type') or '').upper()
+        if traffic_type not in ('EX', 'IM'):
+            return _fail("We couldn't determine the shipment direction (Export or Import) for this lane. "
+                         "Please select the direction and try again.")
 
         booking = Booking(
             user_id=current_user.id,
@@ -2804,7 +2828,7 @@ def new_booking():
             selected_nvocc='',          # portal-internal; not sent to the ERP
             total_cost=0.0,             # portal-internal; a direct booking has no priced rate
             service_type=service_type,
-            status='Booked',
+            status='Processing',        # becomes Booked only after the ERP accepts it
             pickup_address=request.form.get('pickup_address') or None,
             place_of_delivery=request.form.get('place_of_delivery') or None,
             place_of_receipt=request.form.get('place_of_receipt') or None,
@@ -2838,15 +2862,20 @@ def new_booking():
         except Exception as e:
             current_app.logger.warning(f"Booking {booking.id}: attachment save failed: {e}")
 
-        db.session.add(TrackingEvent(booking_id=booking.id, status='Booked', location=origin))
         db.session.commit()
 
-        # Send to the ERP in the background (reads the admin Booking defaults; no hardcoding)
-        try:
-            from app.utils import bg_executor, run_in_app_context
-            bg_executor.submit(run_in_app_context, current_app._get_current_object(), post_booking_to_api, booking.id)
-        except Exception as e:
-            current_app.logger.error(f"Booking {booking.id}: failed to queue ERP post: {e}")
+        # Post to the ERP synchronously so a rejection is reported to the user instead of being
+        # silently swallowed. The booking is only marked Booked once the ERP accepts it.
+        result = post_booking_to_api(booking.id) or {'ok': False, 'message': 'Unknown booking error.'}
+
+        if not result.get('ok'):
+            booking.status = 'Booking Failed'
+            db.session.commit()
+            return _fail(result.get('message') or "The booking could not be submitted. Please try again.")
+
+        booking.status = 'Booked'
+        db.session.add(TrackingEvent(booking_id=booking.id, status='Booked', location=origin))
+        db.session.commit()
 
         if _wants_json_reply():
             return jsonify({'success': True, 'booking_id': booking.id,
