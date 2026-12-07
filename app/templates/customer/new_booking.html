@@ -1774,6 +1774,15 @@
                                         <option value="">Select incoterm</option>
                                     </select>
                                 </div>
+                                <div class="form-group">
+                                    <label class="form-label">Shipment Direction</label>
+                                    <select class="form-select" id="bookingDirection">
+                                        <option value="">Auto-detect from route</option>
+                                        <option value="EX">Export</option>
+                                        <option value="IM">Import</option>
+                                    </select>
+                                    <div class="form-help">Only needed if we can't determine it from the route.</div>
+                                </div>
                             </div>
                             <div class="form-group">
                                 <label class="form-label">Special Instructions</label>
@@ -1999,7 +2008,7 @@
                         <div class="terms-confirm">
                             <input type="checkbox" id="termsCheck">
                             <label for="termsCheck">I confirm the information provided is accurate and I agree to Fast
-                                Transit Line's <a href="{{ system_terms_url if system_terms_url else '#' }}" {% if system_terms_url %}target="_blank"{% endif %}>Terms &amp; Conditions</a> and <a href="{{ system_terms_url if system_terms_url else '#' }}" {% if system_terms_url %}target="_blank"{% endif %}>Booking
+                                Transit Line's <a href="#" onclick="event.preventDefault(); openTermsModal();">Terms &amp; Conditions</a> and <a href="#" onclick="event.preventDefault(); openTermsModal();">Booking
                                     Policy</a>.</label>
                         </div>
 
@@ -2734,7 +2743,20 @@
             updateDocumentRequirements();
             updateRateSummary();
             updateReview();
-            showAlert('Quote ' + ref + ' linked. Route and cargo details have been pre-filled — feel free to adjust them.');
+
+            // Open the Route panel by default so the user lands directly on the pre-filled
+            // route and defaulted sailing, and can adjust the cargo ready date if needed.
+            // No popup: mandatory details are still to be completed in the next sections.
+            ['cargo', 'details', 'parties', 'review'].forEach(p => {
+                const op = document.getElementById(p + 'Panel');
+                const os = document.getElementById(p + 'Section');
+                if (op) op.classList.remove('open');
+                if (os) os.classList.remove('active');
+            });
+            const rp = document.getElementById('routePanel');
+            const rs = document.getElementById('routeSection');
+            if (rp) rp.classList.add('open');
+            if (rs) rs.classList.add('active');
         }
     
         function changeQuote() {
@@ -3200,7 +3222,7 @@
 
             <div class="form-grid" style="grid-template-columns: repeat(2, 1fr);">
                 <div class="form-group">
-                    <label class="form-label">Goods Description</label>
+                    <label class="form-label">Goods Description <span class="required">*</span></label>
                     <textarea class="form-textarea" id="${itemId}-description" placeholder="Describe the cargo contents (e.g. Ceramic tiles, palletized)"></textarea>
                 </div>
                 <div class="form-group">
@@ -3567,6 +3589,18 @@
                 return;
             }
 
+            // Goods description is required on every cargo line (the ERP rejects empty descriptions).
+            const cargoItemsEls = document.querySelectorAll('.cargo-item');
+            if (cargoItemsEls.length === 0) { showAlert('Please add at least one cargo item.'); return; }
+            for (const item of cargoItemsEls) {
+                const d = document.getElementById(`${item.id}-description`);
+                if (!d || !d.value.trim()) {
+                    showAlert('Please enter a goods description for every cargo item.');
+                    if (d) d.focus();
+                    return;
+                }
+            }
+
             const val = id => { const e = document.getElementById(id); return (e && e.value != null) ? String(e.value).trim() : ''; };
             const fd = new FormData();
             const add = (n, v) => fd.append(n, v == null ? '' : v);
@@ -3576,6 +3610,7 @@
             add('service_type', 'LCL');   // FCL is handled off-portal ("contact our office")
             add('customer_reference', val('customerRef'));
             add('incoterm', val('bookingIncoterm'));
+            add('traffic_type', val('bookingDirection'));
             add('special_instructions', val('specialInstructions'));
             // Sailing (optional)
             add('vessel_name', val('sailingVesselText'));
@@ -3672,5 +3707,6 @@
          style="display:none;"></div>
     {% endif %}
 
+{% include 'components/terms_modal.html' %}
 
 {% endblock %}
