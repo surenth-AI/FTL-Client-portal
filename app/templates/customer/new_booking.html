@@ -198,7 +198,9 @@
             background: var(--bg-white);
             border-radius: 12px;
             box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
-            overflow: hidden;
+            /* Not 'hidden': an overflow-clipping ancestor disables position:sticky
+               for the steps ribbon and the panel Continue header. */
+            overflow: visible;
         }
 
         /* Origin-mode tabs (Scratch vs Quote) */
@@ -538,7 +540,9 @@
             gap: 0;
             border-bottom: 2px solid var(--border-color);
             background: var(--bg-white);
-            position: relative;
+            position: sticky;
+            top: 0;
+            z-index: 30;
             margin-top: 0.75rem;
             flex-wrap: wrap;
         }
@@ -642,7 +646,7 @@
             align-items: center;
             margin-bottom: 0.75rem;
             position: sticky;
-            top: 0;
+            top: var(--ribbon-h, 0px);   /* stick just below the frozen steps ribbon */
             background: var(--bg-gray);
             padding: 0.125rem 0;
             z-index: 10;
@@ -771,6 +775,11 @@
             flex-direction: column;
             gap: 0.75rem;
             margin-bottom: 0.75rem;
+            /* Keep the Continue button and the Container-Load selector in view:
+               the cargo items scroll within this bounded area instead of pushing the page. */
+            max-height: 52vh;
+            overflow-y: auto;
+            padding-right: 4px;
         }
 
         .cargo-item {
@@ -2346,8 +2355,35 @@
             }
         });
         
+        // Keep the panel's Continue header docked just below the frozen steps ribbon.
+        function syncRibbonHeight() {
+            const ribbon = document.getElementById('stepsRibbon');
+            if (!ribbon) return;
+            document.documentElement.style.setProperty('--ribbon-h', ribbon.offsetHeight + 'px');
+        }
+
+        // Grow the cargo-items scroll area to fill the space down to the viewport bottom,
+        // so adding items uses the whole screen instead of leaving dead space below.
+        function syncCargoHeight() {
+            const el = document.getElementById('cargoItems');
+            if (!el) return;
+            const panel = document.getElementById('cargoPanel');
+            if (!panel || !panel.classList.contains('open')) return;
+            const zoomRaw = getComputedStyle(document.documentElement).getPropertyValue('--ui-zoom');
+            const zoom = parseFloat(zoomRaw) || 1;
+            const rect = el.getBoundingClientRect();           // visual coords (already scaled by zoom)
+            const reserveVisual = 96;                          // room for the "Add Another Cargo Item" button
+            const availVisual = window.innerHeight - rect.top - reserveVisual;
+            const maxLayout = Math.max(260, availVisual / zoom);
+            el.style.maxHeight = maxLayout + 'px';
+        }
+        function syncBookingLayout() { syncRibbonHeight(); syncCargoHeight(); }
+        window.addEventListener('resize', syncBookingLayout);
+        window.addEventListener('load', syncBookingLayout);
+
         // Initialize dynamic countries & default dates on load
         document.addEventListener('DOMContentLoaded', async function() {
+            syncBookingLayout();
             handleLocationTypeChange('origin');
             handleLocationTypeChange('dest');
 
@@ -2871,6 +2907,7 @@
                 panel.classList.add('open');
                 section.classList.add('active');
                 if (panelName === 'review') updateReview();
+                if (panelName === 'cargo') setTimeout(syncCargoHeight, 60);
             }
         }
 
@@ -3270,6 +3307,11 @@
             cargoItemsContainer.appendChild(cargoItem);
             const pkgSel = document.getElementById(`${itemId}-package`);
             if (pkgSel && typeof fillPackageOptions === 'function') fillPackageOptions(pkgSel);
+            if (typeof syncCargoHeight === 'function') {
+                syncCargoHeight();
+                // Bring the newly added item into view within the scroll area.
+                cargoItem.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            }
         }
 
         // --- ERP lookups for the booking page: package types and incoterms (no hardcoding) ---
@@ -3327,6 +3369,7 @@
             if (item) item.remove();
             delete dimensionCounters[itemId];
             updateDocumentRequirements();
+            if (typeof syncCargoHeight === 'function') syncCargoHeight();
         }
 
         function setUnit(itemId, unitSystem) {
