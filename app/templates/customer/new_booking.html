@@ -2403,6 +2403,8 @@
 
             // Check if quote_id parameter exists in URL to auto pre-fill steps
             await checkUrlQuotePreFill();
+            // Otherwise, if arriving from the sailing schedules page, prefill the route
+            await prefillRouteFromUrl();
         });
 
         async function checkUrlQuotePreFill() {
@@ -2439,6 +2441,62 @@
             } catch (err) {
                 console.error('Error auto pre-filling quote from URL:', err);
             }
+        }
+
+        // Prefill origin/destination when arriving from the sailing schedules page
+        // (Book button passes ?origin=<POL>&destination=<POD>, no quote_id).
+        async function prefillRouteFromUrl() {
+            const urlParams = new URLSearchParams(window.location.search);
+            if (urlParams.get('quote_id')) return; // quote flow already prefilled the route
+            const origin = (urlParams.get('origin') || '').trim();
+            const destination = (urlParams.get('destination') || '').trim();
+            if (!origin || !destination) return;
+
+            // Origin
+            const otype = document.getElementById('originType');
+            if (otype) otype.value = 'port';
+            handleLocationTypeChange('origin');
+            const oc = document.getElementById('originCountry');
+            if (oc) {
+                if (oc.options.length <= 1) populateCountries('origin', 'port');
+                const occ = deduceCountryCode(origin, '');
+                if (occ) oc.value = occ;
+            }
+            const ol = document.getElementById('originLocation');
+            if (ol) ol.value = origin;
+            selectedLocations.origin = { name: origin.split('(')[0].trim(), code: deducePortCode(origin) || origin };
+
+            // Destination
+            const dtype = document.getElementById('destType');
+            if (dtype) dtype.value = 'port';
+            handleLocationTypeChange('dest');
+            const dc = document.getElementById('destCountry');
+            if (dc) {
+                if (dc.options.length <= 1) populateCountries('dest', 'port');
+                const dcc = deduceCountryCode(destination, '');
+                if (dcc) dc.value = dcc;
+            }
+            const dl = document.getElementById('destLocation');
+            if (dl) dl.value = destination;
+            selectedLocations.dest = { name: destination.split('(')[0].trim(), code: deducePortCode(destination) || destination };
+
+            await fetchRealSchedules();
+
+            const s = sailings[selectedSailingIndex];
+            if (s) setHeaderValue('route', `${origin} → ${destination} · 🚢 ${s.vessel} (${s.etd})`);
+            else setHeaderValue('route', `${origin} → ${destination}`);
+
+            // Open the Route panel by default so the user lands on the prefilled route.
+            ['cargo', 'details', 'parties', 'review'].forEach(p => {
+                const op = document.getElementById(p + 'Panel');
+                const os = document.getElementById(p + 'Section');
+                if (op) op.classList.remove('open');
+                if (os) os.classList.remove('active');
+            });
+            const rp = document.getElementById('routePanel');
+            const rs = document.getElementById('routeSection');
+            if (rp) rp.classList.add('open');
+            if (rs) rs.classList.add('active');
         }
         // ------------------------------------------
 
