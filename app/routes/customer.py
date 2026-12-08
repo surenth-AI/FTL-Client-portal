@@ -2734,6 +2734,7 @@ def api_get_schedules():
 
     url = f"{erp_base_url()}/api/Schedules"
     params = {
+        'placeOfReceipt': pol,
         'portOfLoading': pol,
         'portOfDischarge': pod,
         'product': product,
@@ -2751,6 +2752,7 @@ def api_get_schedules():
         # Fallback 1: Broad date query if exact closing_date yielded 0 results
         if closing_date:
             params_broad = {
+                'placeOfReceipt': pol,
                 'portOfLoading': pol,
                 'portOfDischarge': pod,
                 'product': product,
@@ -3102,7 +3104,7 @@ def rate_results():
                         elif header.get('validFrom'):
                             c_date = str(header.get('validFrom'))[:10]
 
-                        sched_url = f"{erp_base_url()}/api/Schedules?portOfLoading={pol_locode}&portOfDischarge={pod_locode}&product=lcl&branchID={branch_id}"
+                        sched_url = f"{erp_base_url()}/api/Schedules?placeOfReceipt={pol_locode}&portOfLoading={pol_locode}&portOfDischarge={pod_locode}&product=lcl&branchID={branch_id}"
                         if c_date:
                             sched_url += f"&closingDate={c_date}"
                         sched_resp = requests.get(sched_url, headers={'accept': 'application/json', 'x-api-key': erp_api_key()}, timeout=5)
@@ -3111,7 +3113,7 @@ def rate_results():
                             if not isinstance(schedules, list):
                                 schedules = []
                         if not schedules and c_date:
-                            sched_url_broad = f"{erp_base_url()}/api/Schedules?portOfLoading={pol_locode}&portOfDischarge={pod_locode}&product=lcl&closingDate=2026-01-01&branchID={branch_id}"
+                            sched_url_broad = f"{erp_base_url()}/api/Schedules?placeOfReceipt={pol_locode}&portOfLoading={pol_locode}&portOfDischarge={pod_locode}&product=lcl&closingDate=2026-01-01&branchID={branch_id}"
                             sched_resp_broad = requests.get(sched_url_broad, headers={'accept': 'application/json', 'x-api-key': erp_api_key()}, timeout=5)
                             if sched_resp_broad.status_code == 200:
                                 schedules = sched_resp_broad.json()
@@ -4444,7 +4446,7 @@ def api_schedules_search():
     if not pol or not pod:
         return jsonify({'schedules': [], 'message': 'POL and POD are required.'})
 
-    sched_url = f"{erp_base_url()}/api/Schedules?portOfLoading={pol}&portOfDischarge={pod}&product=lcl&branchID={branch_id}"
+    sched_url = f"{erp_base_url()}/api/Schedules?placeOfReceipt={pol}&portOfLoading={pol}&portOfDischarge={pod}&product=lcl&branchID={branch_id}"
     if c_date:
         sched_url += f"&closingDate={c_date}"
         
@@ -4458,7 +4460,7 @@ def api_schedules_search():
         
         # Fallback to broader search if specific date yielded no results
         if not schedules and c_date:
-            sched_url_broad = f"{erp_base_url()}/api/Schedules?portOfLoading={pol}&portOfDischarge={pod}&product=lcl&closingDate=2026-01-01&branchID={branch_id}"
+            sched_url_broad = f"{erp_base_url()}/api/Schedules?placeOfReceipt={pol}&portOfLoading={pol}&portOfDischarge={pod}&product=lcl&closingDate=2026-01-01&branchID={branch_id}"
             resp_broad = requests.get(sched_url_broad, headers=headers, timeout=5)
             if resp_broad.status_code == 200 and isinstance(resp_broad.json(), list):
                 schedules = resp_broad.json()
