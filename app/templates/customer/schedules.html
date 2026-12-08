@@ -1175,7 +1175,7 @@
             }
 
             const quoteUrl = `/customer/rates?origin=${encodeURIComponent(s.pol)}&destination=${encodeURIComponent(s.pod)}`;
-            const bookUrl = `/customer/new_booking?origin=${encodeURIComponent(s.pol)}&destination=${encodeURIComponent(s.pod)}`;
+            const bookUrl = `/customer/new-booking?origin=${encodeURIComponent(s.pol)}&destination=${encodeURIComponent(s.pod)}`;
 
             return `
                 <div class="sailing-card-item ${isFastest ? 'is-fastest' : ''}">
@@ -1258,7 +1258,7 @@
             const isDirect = (s.routing || '').toUpperCase().includes('DIRECT');
 
             const quoteUrl = `/customer/rates?origin=${encodeURIComponent(s.pol)}&destination=${encodeURIComponent(s.pod)}`;
-            const bookUrl = `/customer/new_booking?origin=${encodeURIComponent(s.pol)}&destination=${encodeURIComponent(s.pod)}`;
+            const bookUrl = `/customer/new-booking?origin=${encodeURIComponent(s.pol)}&destination=${encodeURIComponent(s.pod)}`;
 
             return `
                 <tr class="${isFastest ? 'fastest-table-row' : ''}">
